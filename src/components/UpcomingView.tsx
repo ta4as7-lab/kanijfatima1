@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  Link2,
   Pencil,
   Plus,
   Repeat,
@@ -11,8 +12,11 @@ import {
 import {
   CashOrReserveAccountId,
   CategoryGroupId,
+  DebtTransaction,
   EstimatedExpenseItem,
   ExpenseCategory,
+  ExpenseEntry,
+  Friend,
   HisabData,
   UpcomingItem,
 } from '../types';
@@ -24,6 +28,7 @@ import {
   formatTaka,
   getAccountLabel,
   getCurrentMonthKey,
+  getDebtTxExpensePortion,
   getMonthKeyFromDate,
   getTodayISO,
   parseNumericInput,
@@ -33,11 +38,19 @@ import {
   isNoteSameAsCategoryName,
   resolveTwoLevelCategory,
 } from '../utils/categories';
+import { getCreditExpensePendingInfo } from '../utils/creditRecords';
 import { isInDialogCloseCooldown, useDialogBackAndCooldown } from '../utils/dialogBackStack';
+import {
+  getUpcomingLinkedDebtIds,
+  getUpcomingLinkedExpenseIds,
+  isUpcomingLinkedFromExisting,
+} from '../utils/estimatedLinks';
+import { formatExpensePaymentSplitSummary, resolveDisplayNote } from '../utils/systemNotes';
 import { AccountSelector } from './AccountSelector';
 import { CategoryIcon } from './CategoryIcon';
 import { CategoryPicker } from './CategoryPicker';
 import { EstimatedUpcomingSection } from './EstimatedUpcomingSection';
+import { LinkExistingExpensesPicker } from './LinkExistingExpensesPicker';
 
 type UpcomingPart = 'fixed' | 'estimated';
 type UpcomingTabView = 'pending' | 'paid';
@@ -46,6 +59,7 @@ type UpcomingDialogState =
   | { kind: 'none' }
   | { kind: 'form'; editingItemId: string | null }
   | { kind: 'pay'; itemId: string }
+  | { kind: 'linked_expenses'; itemId: string }
   | { kind: 'confirm_action'; actionKind: 'untick' | 'delete_paid'; itemId: string }
   | {
       kind: 'paid_edit_confirm';
@@ -72,9 +86,12 @@ interface UpcomingViewProps {
   onToggleComplete: (
     id: string,
     params?: {
+      mode?: 'new' | 'existing';
       account?: CashOrReserveAccountId;
       amount?: number;
       date?: string;
+      linkedExpenseIds?: string[];
+      linkedDebtTxIds?: string[];
     }
   ) => boolean | void;
   onDeleteUpcoming: (id: string) => void;
@@ -168,17 +185,23 @@ export const UpcomingView: React.FC<UpcomingViewProps> = ({
   const [error, setError] = useState('');
 
   // Tick-to-pay form fields
+  const [payMode, setPayMode] = useState<'new' | 'existing'>('new');
   const [payAccount, setPayAccount] = useState<CashOrReserveAccountId>(
     data.settings.lastUsedAccount || 'cash'
   );
   const [payAmountStr, setPayAmountStr] = useState('');
   const [payDate, setPayDate] = useState(today);
+  const [paySelectedExpenseIds, setPaySelectedExpenseIds] = useState<string[]>([]);
+  const [paySelectedDebtTxIds, setPaySelectedDebtTxIds] = useState<string[]>([]);
   const [payError, setPayError] = useState('');
 
   const resetDialogForms = () => {
+    setPayMode('new');
     setPayAmountStr('');
     setPayDate(today);
     setPayAccount(data.settings.lastUsedAccount || 'cash');
+    setPaySelectedExpenseIds([]);
+    setPaySelectedDebtTxIds([]);
     setPayError('');
     setError('');
     setIsSubmitting(false);
@@ -209,12 +232,53 @@ export const UpcomingView: React.FC<UpcomingViewProps> = ({
     [activeDialog, data.upcoming]
   );
 
+  const viewingLinkedItem = useMemo(
+    () =>
+      activeDialog.kind === 'linked_expenses'
+        ? data.upcoming.find((u) => u.id === activeDialog.itemId) || null
+        : null,
+    [activeDialog, data.upcoming]
+  );
+
   const confirmAction = useMemo(() => {
     if (activeDialog.kind !== 'confirm_action') return null;
     const item = data.upcoming.find((u) => u.id === activeDialog.itemId);
     if (!item) return null;
     return { kind: activeDialog.actionKind, item };
   }, [activeDialog, data.upcoming]);
+
+  const friendMap = useMemo(() => {
+    const map = new Map<string, Friend>();
+    for (const f of data.friends) map.set(f.id, f);
+    return map;
+  }, [data.friends]);
+
+  const getLinkedExpensesForItem = useMemo(() => {
+    return (item: UpcomingItem): ExpenseEntry[] => {
+      const idsSet = new Set(getUpcomingLinkedExpenseIds(item));
+      return data.expenses
+        .filter(
+          (exp) =>
+            exp.account !== 'loan' &&
+            (exp.account as string) !== 'credit' &&
+            (exp.linkedUpcomingId === item.id || idsSet.has(exp.id))
+        )
+        .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
+    };
+  }, [data.expenses]);
+
+  const getLinkedDebtTxsForItem = useMemo(() => {
+    return (item: UpcomingItem): DebtTransaction[] => {
+      const idsSet = new Set(getUpcomingLinkedDebtIds(item));
+      return data.debtTransactions
+        .filter(
+          (tx) =>
+            tx.isLoanExpense &&
+            (tx.linkedUpcomingId === item.id || idsSet.has(tx.id))
+        )
+        .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
+    };
+  }, [data.debtTransactions]);
 
   const pendingPaidEditConfirm =
     activeDialog.kind === 'paid_edit_confirm' ? activeDialog : null;
@@ -408,7 +472,7 @@ export const UpcomingView: React.FC<UpcomingViewProps> = ({
       monthKey: itemMonth,
     };
 
-    if (editingItem && editingItem.completed) {
+    if (editingItem && editingItem.completed && !isUpcomingLinkedFromExisting(editingItem)) {
       const paidAmt = parseNumericInput(editPaidAmountStr);
       if (!Number.isFinite(paidAmt) || paidAmt <= 0) {
         setError(
@@ -442,9 +506,12 @@ export const UpcomingView: React.FC<UpcomingViewProps> = ({
     if (item.completed) {
       setActiveDialog({ kind: 'confirm_action', actionKind: 'untick', itemId: item.id });
     } else {
+      setPayMode('new');
       setPayAccount(data.settings.lastUsedAccount || 'cash');
       setPayAmountStr(String(item.amount));
       setPayDate(today);
+      setPaySelectedExpenseIds([]);
+      setPaySelectedDebtTxIds([]);
       setPayError('');
       setActiveDialog({ kind: 'pay', itemId: item.id });
     }
@@ -459,8 +526,11 @@ export const UpcomingView: React.FC<UpcomingViewProps> = ({
     }
   };
 
+  const selectedPayExistingCount =
+    paySelectedExpenseIds.length + paySelectedDebtTxIds.length;
   const parsedPayAmount = payAmountStr.trim() === '' ? 0 : parseNumericInput(payAmountStr);
   const payExceedsBalance =
+    payMode === 'new' &&
     Number.isFinite(parsedPayAmount) &&
     parsedPayAmount > 0 &&
     parsedPayAmount > balances[payAccount];
@@ -468,6 +538,42 @@ export const UpcomingView: React.FC<UpcomingViewProps> = ({
   const confirmPayUpcoming = (e: React.FormEvent) => {
     e.preventDefault();
     if (!payingItem || isSubmittingRef.current) return;
+
+    if (payMode === 'existing') {
+      if (selectedPayExistingCount === 0) {
+        setPayError(
+          isEn ? 'Select at least one expense to link' : 'কমপক্ষে একটি খরচ নির্বাচন করুন'
+        );
+        return;
+      }
+      isSubmittingRef.current = true;
+      setIsSubmitting(true);
+      setPayError('');
+
+      const ok = onToggleComplete(payingItem.id, {
+        mode: 'existing',
+        linkedExpenseIds: paySelectedExpenseIds,
+        linkedDebtTxIds: paySelectedDebtTxIds,
+      });
+
+      if (ok === false) {
+        isSubmittingRef.current = false;
+        setIsSubmitting(false);
+        setPayError(
+          isEn
+            ? 'Could not link selected expenses. Please try again.'
+            : 'নির্বাচিত খরচ যুক্ত করা যায়নি, আবার চেষ্টা করুন।'
+        );
+        return;
+      }
+
+      isSubmittingRef.current = false;
+      setIsSubmitting(false);
+      resetDialogForms();
+      setActiveDialog({ kind: 'none' });
+      return;
+    }
+
     if (!Number.isFinite(parsedPayAmount) || parsedPayAmount <= 0) {
       setPayError(isEn ? 'Enter a valid positive amount' : 'সঠিক ধনাত্মক টাকার পরিমাণ লিখুন');
       return;
@@ -481,6 +587,7 @@ export const UpcomingView: React.FC<UpcomingViewProps> = ({
     setPayError('');
 
     const ok = onToggleComplete(payingItem.id, {
+      mode: 'new',
       account: payAccount,
       amount: Math.round(parsedPayAmount * 100) / 100,
       date: payDate,
@@ -987,6 +1094,33 @@ export const UpcomingView: React.FC<UpcomingViewProps> = ({
                                 {cleanNote}
                               </p>
                             )}
+                            {isUpcomingLinkedFromExisting(item) && (() => {
+                              const linkedCount =
+                                getLinkedExpensesForItem(item).length +
+                                  getLinkedDebtTxsForItem(item).length ||
+                                getUpcomingLinkedExpenseIds(item).length +
+                                  getUpcomingLinkedDebtIds(item).length ||
+                                1;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (!isInDialogCloseCooldown()) {
+                                      setActiveDialog({ kind: 'linked_expenses', itemId: item.id });
+                                    }
+                                  }}
+                                  className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#2B7BE4]/10 dark:bg-[#4D96F2]/15 text-[#2B7BE4] dark:text-[#60A5FA] text-[11px] font-semibold hover:bg-[#2B7BE4]/20 transition-colors"
+                                >
+                                  <Link2 className="w-3 h-3 shrink-0" />
+                                  <span>
+                                    {isEn
+                                      ? `Linked to ${linkedCount} expense${linkedCount > 1 ? 's' : ''}`
+                                      : `${formatDigits(linkedCount, lang)}টি খরচের সাথে যুক্ত`}
+                                  </span>
+                                </button>
+                              );
+                            })()}
                           </div>
                         </div>
 
@@ -1132,59 +1266,125 @@ export const UpcomingView: React.FC<UpcomingViewProps> = ({
             </div>
 
             <form onSubmit={confirmPayUpcoming} className="space-y-3.5">
-              <AccountSelector<CashOrReserveAccountId>
-                value={payAccount}
-                onChange={(acc) => {
-                  if (acc !== 'loan') setPayAccount(acc as CashOrReserveAccountId);
-                  setPayError('');
-                }}
-                balances={balances}
-                lang={lang}
-                includeLoan={false}
-                includeReserve={allowPayingFromReserve}
-              />
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#7A8190] dark:text-slate-400 mb-1">
-                    {isEn ? 'Actual Amount (৳)' : 'প্রকৃত খরচ (৳)'}
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={payAmountStr}
-                    onChange={(e) => {
-                      setPayAmountStr(e.target.value);
-                      setPayError('');
-                    }}
-                    className="w-full min-h-[44px] px-3 rounded-[14px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-base font-bold text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E] tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#7A8190] dark:text-slate-400 mb-1">
-                    {isEn ? 'Payment Date' : 'পরিশোধের তারিখ'}
-                  </label>
-                  <input
-                    type="date"
-                    value={payDate}
-                    onChange={(e) => {
-                      setPayDate(e.target.value);
-                      setPayError('');
-                    }}
-                    className="w-full min-h-[44px] px-3 rounded-[14px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-sm text-[#1F2430] dark:text-[#F1EEF5]"
-                  />
-                </div>
+              {/* Two-option mode switch */}
+              <div
+                role="tablist"
+                aria-label={isEn ? 'Expense recording mode' : 'খরচ যুক্ত করার ধরন'}
+                className="segmented-track"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={payMode === 'new'}
+                  onClick={() => {
+                    setPayMode('new');
+                    setPayError('');
+                  }}
+                  className={`segmented-btn text-xs ${
+                    payMode === 'new'
+                      ? 'segmented-btn-active-pink'
+                      : 'text-[#7A8190] dark:text-[#A496A4] hover:text-[#1F2430] dark:hover:text-white'
+                  }`}
+                >
+                  {isEn ? 'Record new expense' : 'নতুন খরচ রেকর্ড করুন'}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={payMode === 'existing'}
+                  onClick={() => {
+                    setPayMode('existing');
+                    setPayError('');
+                  }}
+                  className={`segmented-btn text-xs ${
+                    payMode === 'existing'
+                      ? 'segmented-btn-active-pink'
+                      : 'text-[#7A8190] dark:text-[#A496A4] hover:text-[#1F2430] dark:hover:text-white'
+                  }`}
+                >
+                  {isEn ? 'Already recorded' : 'আগেই রেকর্ড করা আছে'}
+                </button>
               </div>
 
-              {payExceedsBalance && (
-                <div className="rounded-[14px] bg-[#F5A524]/12 border border-[#F5A524]/30 px-3 py-2 flex items-start gap-2 text-xs text-[#1F2430] dark:text-amber-200">
-                  <AlertTriangle className="w-4 h-4 text-[#F5A524] dark:text-amber-400 shrink-0 mt-0.5" />
-                  <span>
-                    {isEn
-                      ? `Warning: ${getAccountLabel(payAccount, lang)} only has ${formatTaka(balances[payAccount], { lang })}.`
-                      : `সতর্কতা: ${getAccountLabel(payAccount, lang)} অ্যাকাউন্টে আছে ${formatTaka(balances[payAccount], { lang })}।`}
-                  </span>
-                </div>
+              {payMode === 'new' ? (
+                <>
+                  <AccountSelector<CashOrReserveAccountId>
+                    value={payAccount}
+                    onChange={(acc) => {
+                      if (acc !== 'loan') setPayAccount(acc as CashOrReserveAccountId);
+                      setPayError('');
+                    }}
+                    balances={balances}
+                    lang={lang}
+                    includeLoan={false}
+                    includeReserve={allowPayingFromReserve}
+                  />
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#7A8190] dark:text-slate-400 mb-1">
+                        {isEn ? 'Actual Amount (৳)' : 'প্রকৃত খরচ (৳)'}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={payAmountStr}
+                        onChange={(e) => {
+                          setPayAmountStr(e.target.value);
+                          setPayError('');
+                        }}
+                        className="w-full min-h-[44px] px-3 rounded-[14px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-base font-bold text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#7A8190] dark:text-slate-400 mb-1">
+                        {isEn ? 'Payment Date' : 'পরিশোধের তারিখ'}
+                      </label>
+                      <input
+                        type="date"
+                        value={payDate}
+                        onChange={(e) => {
+                          setPayDate(e.target.value);
+                          setPayError('');
+                        }}
+                        className="w-full min-h-[44px] px-3 rounded-[14px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-sm text-[#1F2430] dark:text-[#F1EEF5]"
+                      />
+                    </div>
+                  </div>
+
+                  {payExceedsBalance && (
+                    <div className="rounded-[14px] bg-[#F5A524]/12 border border-[#F5A524]/30 px-3 py-2 flex items-start gap-2 text-xs text-[#1F2430] dark:text-amber-200">
+                      <AlertTriangle className="w-4 h-4 text-[#F5A524] dark:text-amber-400 shrink-0 mt-0.5" />
+                      <span>
+                        {isEn
+                          ? `Warning: ${getAccountLabel(payAccount, lang)} only has ${formatTaka(balances[payAccount], { lang })}.`
+                          : `সতর্কতা: ${getAccountLabel(payAccount, lang)} অ্যাকাউন্টে আছে ${formatTaka(balances[payAccount], { lang })}।`}
+                      </span>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <LinkExistingExpensesPicker
+                  data={data}
+                  targetKind="upcoming"
+                  targetId={payingItem.id}
+                  targetName={payingItem.name}
+                  targetNote={payingItem.note}
+                  targetCategory={payingItem.category}
+                  targetSubCategory={payingItem.subCategory}
+                  targetAmount={payingItem.amount}
+                  targetMonthKey={payingItem.monthKey || getMonthKeyFromDate(payingItem.expectedDate)}
+                  selectedExpenseIds={paySelectedExpenseIds}
+                  selectedDebtTxIds={paySelectedDebtTxIds}
+                  onChangeSelectedExpenseIds={(ids) => {
+                    setPayError('');
+                    setPaySelectedExpenseIds(ids);
+                  }}
+                  onChangeSelectedDebtTxIds={(ids) => {
+                    setPayError('');
+                    setPaySelectedDebtTxIds(ids);
+                  }}
+                />
               )}
 
               {payError && (
@@ -1202,19 +1402,204 @@ export const UpcomingView: React.FC<UpcomingViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={
+                    isSubmitting ||
+                    (payMode === 'existing' && selectedPayExistingCount === 0)
+                  }
                   className="flex-[2] wallet-btn-primary disabled:opacity-60 disabled:pointer-events-none"
                 >
                   {isSubmitting
                     ? isEn
                       ? 'Saving...'
                       : 'সংরক্ষণ হচ্ছে...'
-                    : isEn
-                      ? 'Confirm & Pay'
-                      : 'পরিশোধ নিশ্চিত করুন'}
+                    : payMode === 'existing'
+                      ? isEn
+                        ? 'Link Selected Expenses'
+                        : 'নির্বাচিত খরচ যুক্ত করুন'
+                      : isEn
+                        ? 'Confirm & Pay'
+                        : 'পরিশোধ নিশ্চিত করুন'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Linked Expenses Viewer Modal */}
+      {viewingLinkedItem && (
+        <div
+          className="fixed modal-above-nav z-[60] flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label={isEn ? 'Linked Expenses' : 'যুক্ত খরচসমূহ'}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeDialog();
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md max-h-[80vh] flex flex-col rounded-t-[24px] sm:rounded-[20px] bg-white dark:bg-[#1C1923] border-t sm:border border-[#ECECF1] dark:border-[#2A2536] p-5 shadow-2xl animate-wallet-in"
+          >
+            <div className="w-10 h-1.5 bg-[#ECECF1] dark:bg-[#2A2536] rounded-full mx-auto mb-3 sm:hidden shrink-0" />
+            <div className="flex items-center justify-between mb-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-[#1F2430] dark:text-[#F1EEF5] truncate">
+                  {isEn ? 'Linked Expenses' : 'যুক্ত খরচসমূহ'}
+                </h3>
+                <p className="text-xs text-[#7A8190] dark:text-slate-400 truncate">
+                  {viewingLinkedItem.name} · {isEn ? 'Total:' : 'মোট:'}{' '}
+                  <strong className="text-[#1F2430] dark:text-[#F1EEF5]">
+                    {formatTaka(
+                      viewingLinkedItem.paidAmount ?? viewingLinkedItem.amount,
+                      { lang }
+                    )}
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeDialog}
+                className="min-h-[40px] min-w-[40px] -mr-2 flex items-center justify-center rounded-xl text-[#7A8190] hover:bg-[#F6F6F8] dark:hover:bg-[#2A2536]"
+                aria-label={isEn ? 'Close' : 'বন্ধ করুন'}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-[#ECECF1] dark:divide-[#2A2536]">
+              {(() => {
+                const linkedExps = getLinkedExpensesForItem(viewingLinkedItem);
+                const linkedDebts = getLinkedDebtTxsForItem(viewingLinkedItem);
+                if (linkedExps.length === 0 && linkedDebts.length === 0) {
+                  return (
+                    <p className="py-6 text-center text-xs text-[#7A8190] dark:text-slate-400">
+                      {isEn ? 'No linked expenses found.' : 'কোনো যুক্ত খরচ পাওয়া যায়নি।'}
+                    </p>
+                  );
+                }
+                return (
+                  <>
+                    {linkedExps.map((exp) => {
+                      const disp = getTwoLevelCategoryDisplay(
+                        exp.category,
+                        exp.subCategory,
+                        lang,
+                        data.customCategories,
+                        data.customParentCategories,
+                        data.categoryOverrides
+                      );
+                      const rawNote = resolveDisplayNote(exp, lang, data.customCategories);
+                      const title =
+                        rawNote &&
+                        !isNoteSameAsCategoryName(
+                          rawNote,
+                          disp.categoryId,
+                          disp.subCategoryId,
+                          data.customCategories,
+                          data.customParentCategories,
+                          data.categoryOverrides
+                        )
+                          ? rawNote
+                          : disp.primaryLabel;
+                      const catLabel = disp.isGeneral
+                        ? disp.categoryLabel
+                        : `${disp.categoryLabel} › ${disp.subCategoryLabel}`;
+                      const accLabel =
+                        exp.paymentSplit && exp.paymentSplit.length > 0
+                          ? formatExpensePaymentSplitSummary(exp.paymentSplit, lang)
+                          : getAccountLabel(exp.account || 'cash', lang);
+                      return (
+                        <div key={exp.id} className="py-2.5 flex items-center justify-between gap-2.5">
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5] truncate">
+                              {title}
+                            </p>
+                            <p className="text-xs text-[#7A8190] dark:text-slate-400 truncate">
+                              {catLabel} · {formatBengaliDate(exp.date, true, lang)} · {accLabel}
+                            </p>
+                          </div>
+                          <span className="text-sm font-bold text-[#1F2430] dark:text-[#F1EEF5] tabular-nums shrink-0">
+                            {formatTaka(exp.amount, { lang })}
+                          </span>
+                        </div>
+                      );
+                    })}
+                    {linkedDebts.map((tx) => {
+                      const info = getCreditExpensePendingInfo(tx, friendMap);
+                      const expAmt = getDebtTxExpensePortion(tx);
+                      const partyName =
+                        friendMap.get(tx.friendId)?.name ||
+                        (info.creditKind === 'store_credit'
+                          ? isEn
+                            ? 'Store'
+                            : 'দোকান'
+                          : isEn
+                            ? 'Lender'
+                            : 'ঋণদাতা');
+                      const disp = getTwoLevelCategoryDisplay(
+                        tx.expenseCategory || 'others',
+                        tx.expenseSubCategory,
+                        lang,
+                        data.customCategories,
+                        data.customParentCategories,
+                        data.categoryOverrides
+                      );
+                      const title = tx.note?.trim() || disp.primaryLabel;
+                      const catLabel = disp.isGeneral
+                        ? disp.categoryLabel
+                        : `${disp.categoryLabel} › ${disp.subCategoryLabel}`;
+                      const badgeLabel =
+                        info.creditKind === 'store_credit'
+                          ? isEn
+                            ? 'On credit'
+                            : 'বাকিতে'
+                          : isEn
+                            ? 'On loan'
+                            : 'ঋণে';
+                      const statusLabel =
+                        info.status === 'repaid'
+                          ? isEn
+                            ? 'Fully repaid'
+                            : 'সম্পূর্ণ পরিশোধিত'
+                          : info.status === 'partial'
+                            ? isEn
+                              ? `Partly paid ${formatTaka(info.paidExpenseAmount, { lang })}`
+                              : `আংশিক পরিশোধ ${formatTaka(info.paidExpenseAmount, { lang })}`
+                            : isEn
+                              ? 'Unpaid'
+                              : 'বাকি';
+                      return (
+                        <div key={tx.id} className="py-2.5 flex items-center justify-between gap-2.5">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5] truncate">
+                                {title}
+                              </p>
+                              <span
+                                className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                                  info.creditKind === 'store_credit'
+                                    ? 'bg-[#F5A524]/15 text-[#B45309] dark:text-amber-300'
+                                    : 'bg-[#7C5CFC]/15 text-[#6D28D9] dark:text-[#C4B5FD]'
+                                }`}
+                              >
+                                {badgeLabel}
+                              </span>
+                            </div>
+                            <p className="text-xs text-[#7A8190] dark:text-slate-400 truncate">
+                              {partyName} · {catLabel} · {formatBengaliDate(tx.date, true, lang)} · {statusLabel}
+                            </p>
+                          </div>
+                          <span className="text-sm font-bold text-[#1F2430] dark:text-[#F1EEF5] tabular-nums shrink-0">
+                            {formatTaka(expAmt, { lang })}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </>
+                );
+              })()}
+            </div>
           </div>
         </div>
       )}
@@ -1250,13 +1635,33 @@ export const UpcomingView: React.FC<UpcomingViewProps> = ({
                       : 'পরিশোধিত আইটেম মুছবেন?'}
                 </h3>
                 <p className="text-xs text-[#7A8190] dark:text-slate-400 mt-1">
-                  {confirmAction.kind === 'untick'
-                    ? isEn
-                      ? `This will remove "${confirmAction.item.name}" from Daily Expenses and restore ${formatTaka(confirmAction.item.paidAmount ?? confirmAction.item.amount, { lang })} to your account balance.`
-                      : `এতে “${confirmAction.item.name}” দৈনিক খরচ থেকে মুছে যাবে এবং অ্যাকাউন্টে ${formatTaka(confirmAction.item.paidAmount ?? confirmAction.item.amount, { lang })} ব্যালেন্স ফিরে আসবে।`
-                    : isEn
+                  {(() => {
+                    const isExistingLinked = isUpcomingLinkedFromExisting(confirmAction.item);
+                    const linkedCount =
+                      getLinkedExpensesForItem(confirmAction.item).length +
+                        getLinkedDebtTxsForItem(confirmAction.item).length ||
+                      getUpcomingLinkedExpenseIds(confirmAction.item).length +
+                        getUpcomingLinkedDebtIds(confirmAction.item).length ||
+                      1;
+                    if (confirmAction.kind === 'untick') {
+                      if (isExistingLinked) {
+                        return isEn
+                          ? `This will mark "${confirmAction.item.name}" as unpaid and unlink the ${linkedCount} recorded expense(s). Your original expenses and account balances will be kept untouched.`
+                          : `এতে “${confirmAction.item.name}” অপরিশোধিত অবস্থায় ফিরে যাবে এবং যুক্ত ${formatDigits(linkedCount, lang)}টি খরচের সংযোগ খোলা হবে। আপনার আসল খরচগুলো থেকে যাবে ও ব্যালেন্স অপরিবর্তিত থাকবে।`;
+                      }
+                      return isEn
+                        ? `This will remove "${confirmAction.item.name}" from Daily Expenses and restore ${formatTaka(confirmAction.item.paidAmount ?? confirmAction.item.amount, { lang })} to your account balance.`
+                        : `এতে “${confirmAction.item.name}” দৈনিক খরচ থেকে মুছে যাবে এবং অ্যাকাউন্টে ${formatTaka(confirmAction.item.paidAmount ?? confirmAction.item.amount, { lang })} ব্যালেন্স ফিরে আসবে।`;
+                    }
+                    if (isExistingLinked) {
+                      return isEn
+                        ? `Deleting "${confirmAction.item.name}" will move only this fixed bill to Trash. Your ${linkedCount} original linked expense(s) and account balances will be kept untouched.`
+                        : `“${confirmAction.item.name}” মুছলে শুধু এই ফিক্সড বিলটি ট্র্যাশে যাবে। আপনার যুক্ত ${formatDigits(linkedCount, lang)}টি আসল খরচ থেকে যাবে ও অ্যাকাউন্ট ব্যালেন্স অক্ষুণ্ণ থাকবে।`;
+                    }
+                    return isEn
                       ? `Deleting "${confirmAction.item.name}" will move 1 upcoming item and 1 linked Daily Expense (${formatTaka(confirmAction.item.paidAmount ?? confirmAction.item.amount, { lang })}) to Trash and restore the account balance. Everything can be restored from Trash for 30 days.`
-                      : `“${confirmAction.item.name}” মুছলে ১টি আপকামিং আইটেম ও ১টি যুক্ত দৈনিক খরচ (${formatTaka(confirmAction.item.paidAmount ?? confirmAction.item.amount, { lang })}) ট্র্যাশে যাবে এবং ব্যালেন্স ফিরে আসবে। সবকিছু ট্র্যাশ থেকে ৩০ দিন পর্যন্ত ফেরত আনা যাবে।`}
+                      : `“${confirmAction.item.name}” মুছলে ১টি আপকামিং আইটেম ও ১টি যুক্ত দৈনিক খরচ (${formatTaka(confirmAction.item.paidAmount ?? confirmAction.item.amount, { lang })}) ট্র্যাশে যাবে এবং ব্যালেন্স ফিরে আসবে। সবকিছু ট্র্যাশ থেকে ৩০ দিন পর্যন্ত ফেরত আনা যাবে।`;
+                  })()}
                 </p>
               </div>
             </div>
@@ -1472,52 +1877,66 @@ export const UpcomingView: React.FC<UpcomingViewProps> = ({
                 </div>
               </div>
 
-              {editingItem?.completed && (
-                <div className="rounded-[14px] bg-[#FDE7F1]/60 dark:bg-[#FF4D94]/10 border border-[#E2136E]/25 p-3 space-y-3">
-                  <p className="text-xs font-bold text-[#E2136E] dark:text-[#FF4D94]">
-                    {isEn ? 'Payment Details' : 'পরিশোধের তথ্য'}
-                  </p>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-[#7A8190] dark:text-slate-400 mb-1">
-                        {isEn ? 'Paid Amount (৳)' : 'পরিশোধিত টাকা (৳)'}
-                      </label>
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={editPaidAmountStr}
-                        onChange={(e) => {
-                          setEditPaidAmountStr(e.target.value);
-                          setError('');
-                        }}
-                        className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-sm font-bold text-[#1F2430] dark:text-[#F1EEF5] tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-[#7A8190] dark:text-slate-400 mb-1">
-                        {isEn ? 'Paid Date' : 'পরিশোধের তারিখ'}
-                      </label>
-                      <input
-                        type="date"
-                        value={editPaidDate}
-                        onChange={(e) => setEditPaidDate(e.target.value)}
-                        className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-sm text-[#1F2430] dark:text-[#F1EEF5]"
-                      />
-                    </div>
+              {editingItem?.completed &&
+                (isUpcomingLinkedFromExisting(editingItem) ? (
+                  <div className="rounded-[14px] bg-[#2B7BE4]/10 dark:bg-[#4D96F2]/15 border border-[#2B7BE4]/25 p-3 space-y-1">
+                    <p className="text-xs font-semibold text-[#2B7BE4] dark:text-[#60A5FA]">
+                      {isEn
+                        ? 'Linked to existing expense(s)'
+                        : 'আগেই রেকর্ড করা খরচের সাথে যুক্ত'}
+                    </p>
+                    <p className="text-[11px] text-[#7A8190] dark:text-slate-300">
+                      {isEn
+                        ? `Total paid: ${formatTaka(editingItem.paidAmount ?? editingItem.amount, { lang })}. To change amounts or dates, edit the linked expenses in Daily Expenses.`
+                        : `মোট পরিশোধিত: ${formatTaka(editingItem.paidAmount ?? editingItem.amount, { lang })}। টাকা বা তারিখ পরিবর্তন করতে দৈনিক খরচ থেকে আসল খরচটি এডিট করুন।`}
+                    </p>
                   </div>
-                  <AccountSelector<CashOrReserveAccountId>
-                    value={editPaidAccount}
-                    onChange={(acc) => {
-                      if (acc !== 'loan') setEditPaidAccount(acc as CashOrReserveAccountId);
-                    }}
-                    balances={balances}
-                    lang={lang}
-                    includeLoan={false}
-                    includeReserve={allowPayingFromReserve || editPaidAccount === 'reserve'}
-                    label={isEn ? 'Paid Account' : 'পরিশোধিত অ্যাকাউন্ট'}
-                  />
-                </div>
-              )}
+                ) : (
+                  <div className="rounded-[14px] bg-[#FDE7F1]/60 dark:bg-[#FF4D94]/10 border border-[#E2136E]/25 p-3 space-y-3">
+                    <p className="text-xs font-bold text-[#E2136E] dark:text-[#FF4D94]">
+                      {isEn ? 'Payment Details' : 'পরিশোধের তথ্য'}
+                    </p>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-[#7A8190] dark:text-slate-400 mb-1">
+                          {isEn ? 'Paid Amount (৳)' : 'পরিশোধিত টাকা (৳)'}
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={editPaidAmountStr}
+                          onChange={(e) => {
+                            setEditPaidAmountStr(e.target.value);
+                            setError('');
+                          }}
+                          className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-sm font-bold text-[#1F2430] dark:text-[#F1EEF5] tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[#7A8190] dark:text-slate-400 mb-1">
+                          {isEn ? 'Paid Date' : 'পরিশোধের তারিখ'}
+                        </label>
+                        <input
+                          type="date"
+                          value={editPaidDate}
+                          onChange={(e) => setEditPaidDate(e.target.value)}
+                          className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-sm text-[#1F2430] dark:text-[#F1EEF5]"
+                        />
+                      </div>
+                    </div>
+                    <AccountSelector<CashOrReserveAccountId>
+                      value={editPaidAccount}
+                      onChange={(acc) => {
+                        if (acc !== 'loan') setEditPaidAccount(acc as CashOrReserveAccountId);
+                      }}
+                      balances={balances}
+                      lang={lang}
+                      includeLoan={false}
+                      includeReserve={allowPayingFromReserve || editPaidAccount === 'reserve'}
+                      label={isEn ? 'Paid Account' : 'পরিশোধিত অ্যাকাউন্ট'}
+                    />
+                  </div>
+                ))}
 
               <CategoryPicker
                 value={category}

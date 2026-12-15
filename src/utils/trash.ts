@@ -25,7 +25,10 @@ import {
   UpcomingItem,
 } from '../types';
 import { formatDigits } from './bengali';
-import { isEstimatedLinkedFromExisting } from './estimatedLinks';
+import {
+  isEstimatedLinkedFromExisting,
+  isUpcomingLinkedFromExisting,
+} from './estimatedLinks';
 
 export const TRASH_RETENTION_DAYS = 30;
 export const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -303,6 +306,7 @@ export interface TrashRestoreAnalysis {
   stripExpenseEstimatedLinks: Set<string>;
   stripExpenseLoanLinks: Set<string>;
   stripDebtEstimatedLinks: Set<string>;
+  stripDebtUpcomingLinks: Set<string>;
   applicableModifiedDebtIds: Set<string>;
   applicableModifiedUpcomingIds: Set<string>;
   applicableModifiedEstimatedIds: Set<string>;
@@ -478,7 +482,7 @@ export function analyzeTrashRestore(
   const applicableModifiedUpcomingIds = new Set<string>();
   for (const snap of entry.modifiedBefore?.upcoming || []) {
     const cur = data.upcoming.find((u) => u.id === snap.id);
-    if (cur && !cur.completed) {
+    if (cur && (!cur.completed || isUpcomingLinkedFromExisting(cur))) {
       applicableModifiedUpcomingIds.add(snap.id);
     } else {
       unlinkedCount++;
@@ -544,6 +548,7 @@ export function analyzeTrashRestore(
   }
 
   const stripDebtEstimatedLinks = new Set<string>();
+  const stripDebtUpcomingLinks = new Set<string>();
   for (const dt of validDebtTransactions) {
     if (
       dt.linkedEstimatedId &&
@@ -551,6 +556,13 @@ export function analyzeTrashRestore(
       !estimatedRes.fresh.some((e) => e.id === dt.linkedEstimatedId)
     ) {
       stripDebtEstimatedLinks.add(dt.id);
+    }
+    if (
+      dt.linkedUpcomingId &&
+      !existingUpcomingIds.has(dt.linkedUpcomingId) &&
+      !upcomingRes.fresh.some((u) => u.id === dt.linkedUpcomingId)
+    ) {
+      stripDebtUpcomingLinks.add(dt.id);
     }
   }
 
@@ -684,6 +696,7 @@ export function analyzeTrashRestore(
     stripExpenseEstimatedLinks,
     stripExpenseLoanLinks,
     stripDebtEstimatedLinks,
+    stripDebtUpcomingLinks,
     applicableModifiedDebtIds,
     applicableModifiedUpcomingIds,
     applicableModifiedEstimatedIds,

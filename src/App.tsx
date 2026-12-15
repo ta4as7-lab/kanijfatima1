@@ -116,11 +116,20 @@ import {
   getEstimatedLinkedDebtIds,
   getEstimatedLinkedExpenseIds,
   getIncomeSystemLinkInfo,
+  getUpcomingCompletionMode,
+  getUpcomingLinkedDebtIds,
+  getUpcomingLinkedExpenseIds,
   isDebtTxEligibleForEstimatedLink,
+  isDebtTxEligibleForUpcomingLink,
   isEstimatedLinkedFromExisting,
   isExpenseEligibleForEstimatedLink,
+  isExpenseEligibleForUpcomingLink,
+  isUpcomingLinkedFromExisting,
+  pickLargestExpenseAccount,
   recomputeEstimatedFromExpenses,
+  recomputeUpcomingFromExpenses,
   resetEstimatedToPending,
+  resetUpcomingToPending,
 } from './utils/estimatedLinks';
 import {
   getBazarNodeName,
@@ -2116,6 +2125,86 @@ export default function App() {
     return { updatedTx, nextExpenses: cleanedExpenses };
   };
 
+  const syncLinkedPlansForIds = (
+    estimatedItems: EstimatedExpenseItem[],
+    upcomingItems: UpcomingItem[],
+    expenses: ExpenseEntry[],
+    debtTransactions: DebtTransaction[],
+    fallbackAccount: CashOrReserveAccountId,
+    changedExpIds: Set<string>,
+    changedDebtIds: Set<string>
+  ): {
+    nextEstimated: EstimatedExpenseItem[];
+    nextUpcoming: UpcomingItem[];
+  } => {
+    if (changedExpIds.size === 0 && changedDebtIds.size === 0) {
+      return { nextEstimated: estimatedItems, nextUpcoming: upcomingItems };
+    }
+    const nextEstimated = estimatedItems.map((est) => {
+      if (!est.completed) return est;
+      const matchesExp =
+        (est.linkedExpenseId && changedExpIds.has(est.linkedExpenseId)) ||
+        Boolean(est.linkedEstimatedIds?.some((eid) => changedExpIds.has(eid)));
+      const matchesDebt = Boolean(
+        est.linkedDebtTxIds?.some((did) => changedDebtIds.has(did))
+      );
+      const hasLinkedFieldExp = expenses.some(
+        (e) => e.linkedEstimatedId === est.id && changedExpIds.has(e.id)
+      );
+      const hasLinkedFieldDebt = debtTransactions.some(
+        (t) => t.linkedEstimatedId === est.id && changedDebtIds.has(t.id)
+      );
+      if (!matchesExp && !matchesDebt && !hasLinkedFieldExp && !hasLinkedFieldDebt) {
+        return est;
+      }
+      return recomputeEstimatedFromExpenses(est, expenses, debtTransactions);
+    });
+
+    const nextUpcoming = upcomingItems.map((up) => {
+      if (!up.completed) return up;
+      const matchesExp =
+        (up.convertedExpenseId && changedExpIds.has(up.convertedExpenseId)) ||
+        Boolean(up.linkedExpenseIds?.some((eid) => changedExpIds.has(eid)));
+      const matchesDebt =
+        (up.convertedDebtTxId && changedDebtIds.has(up.convertedDebtTxId)) ||
+        Boolean(up.linkedDebtTxIds?.some((did) => changedDebtIds.has(did)));
+      const hasLinkedFieldExp = expenses.some(
+        (e) => e.linkedUpcomingId === up.id && changedExpIds.has(e.id)
+      );
+      const hasLinkedFieldDebt = debtTransactions.some(
+        (t) => t.linkedUpcomingId === up.id && changedDebtIds.has(t.id)
+      );
+      if (!matchesExp && !matchesDebt && !hasLinkedFieldExp && !hasLinkedFieldDebt) {
+        return up;
+      }
+      if (isUpcomingLinkedFromExisting(up)) {
+        return recomputeUpcomingFromExpenses(
+          up,
+          expenses,
+          debtTransactions,
+          fallbackAccount
+        );
+      }
+      const convExists =
+        (up.convertedExpenseId &&
+          expenses.some((e) => e.id === up.convertedExpenseId)) ||
+        (up.convertedDebtTxId &&
+          debtTransactions.some((t) => t.id === up.convertedDebtTxId)) ||
+        expenses.some((e) => e.linkedUpcomingId === up.id);
+      if (!convExists) {
+        return resetUpcomingToPending(up);
+      }
+      return recomputeUpcomingFromExpenses(
+        up,
+        expenses,
+        debtTransactions,
+        fallbackAccount
+      );
+    });
+
+    return { nextEstimated, nextUpcoming };
+  };
+
   const handleSaveExpense = (
     entry: Omit<ExpenseEntry, 'id' | 'createdAt' | 'account'> & {
       account: ExpensePaymentSource;
@@ -2297,43 +2386,52 @@ export default function App() {
           }
         }
 
-        const nextUpcoming =
-          editId && existingExp?.linkedUpcomingId
-            ? prev.upcoming.map((u) =>
-                u.id === existingExp.linkedUpcomingId
-                  ? {
-                      ...u,
-                      paidAmount: roundedAmount,
-                      paidDate: entry.date,
-                      paidAccount: firstOwnAcc || u.paidAccount,
-                      category: resolvedPair.category,
-                      subCategory: resolvedPair.subCategory,
-                    }
-                  : u
-              )
-            : prev.upcoming;
+        const nextUpcoming = editId
+          ? prev.upcoming.map((u) => {
+              const isMatch =
+                (existingExp?.linkedUpcomingId && u.id === existingExp.linkedUpcomingId) ||
+                u.convertedExpenseId === editId ||
+                Boolean(u.linkedExpenseIds?.includes(editId));
+              if (!isMatch) return u;
+              if (isUpcomingLinkedFromExisting(u)) {
+                return recomputeUpcomingFromExpenses(
+                  u,
+                  nextExpenses,
+                  nextDebtTxs,
+                  prev.settings.lastUsedAccount || 'cash'
+                );
+              }
+              return {
+                ...u,
+                paidAmount: roundedAmount,
+                paidDate: entry.date,
+                paidAccount: firstOwnAcc || u.paidAccount,
+                category: resolvedPair.category,
+                subCategory: resolvedPair.subCategory,
+              };
+            })
+          : prev.upcoming;
 
-        const nextEstimated =
-          editId && existingExp?.linkedEstimatedId
-            ? (prev.estimatedExpenses || []).map((est) => {
-                const isMatch =
-                  est.id === existingExp.linkedEstimatedId ||
-                  est.linkedExpenseId === editId ||
-                  Boolean(est.linkedEstimatedIds?.includes(editId));
-                if (!isMatch) return est;
-                if (isEstimatedLinkedFromExisting(est)) {
-                  return recomputeEstimatedFromExpenses(est, nextExpenses, nextDebtTxs);
-                }
-                return {
-                  ...est,
-                  actualAmount: roundedAmount,
-                  paidDate: entry.date,
-                  paidAccount: firstOwnAcc || est.paidAccount,
-                  category: resolvedPair.category,
-                  subCategory: resolvedPair.subCategory,
-                };
-              })
-            : prev.estimatedExpenses || [];
+        const nextEstimated = editId
+          ? (prev.estimatedExpenses || []).map((est) => {
+              const isMatch =
+                (existingExp?.linkedEstimatedId && est.id === existingExp.linkedEstimatedId) ||
+                est.linkedExpenseId === editId ||
+                Boolean(est.linkedEstimatedIds?.includes(editId));
+              if (!isMatch) return est;
+              if (isEstimatedLinkedFromExisting(est)) {
+                return recomputeEstimatedFromExpenses(est, nextExpenses, nextDebtTxs);
+              }
+              return {
+                ...est,
+                actualAmount: roundedAmount,
+                paidDate: entry.date,
+                paidAccount: firstOwnAcc || est.paidAccount,
+                category: resolvedPair.category,
+                subCategory: resolvedPair.subCategory,
+              };
+            })
+          : prev.estimatedExpenses || [];
 
         return {
           ...prev,
@@ -2445,17 +2543,28 @@ export default function App() {
         const nextLoans = editId
           ? (prev.loans || []).filter((l) => l.linkedExpenseId !== editId)
           : prev.loans || [];
-        const nextUpcoming = editId
-          ? prev.upcoming.map((u) =>
-              u.convertedExpenseId === editId
-                ? { ...u, convertedExpenseId: undefined, convertedDebtTxId: finalStoreTx.id }
-                : u
-            )
-          : prev.upcoming;
         const nextDebtTxs = [
           ...prev.debtTransactions.filter((t) => !oldSplitDebtIds.has(t.id)),
           finalStoreTx,
         ];
+        const nextUpcoming = editId
+          ? prev.upcoming.map((u) => {
+              const isMatch =
+                (oldExp?.linkedUpcomingId && u.id === oldExp.linkedUpcomingId) ||
+                u.convertedExpenseId === editId ||
+                Boolean(u.linkedExpenseIds?.includes(editId));
+              if (!isMatch) return u;
+              if (isUpcomingLinkedFromExisting(u)) {
+                return recomputeUpcomingFromExpenses(
+                  u,
+                  nextExpenses,
+                  nextDebtTxs,
+                  prev.settings.lastUsedAccount || 'cash'
+                );
+              }
+              return { ...u, convertedExpenseId: undefined, convertedDebtTxId: finalStoreTx.id };
+            })
+          : prev.upcoming;
         const nextEstimated = editId
           ? (prev.estimatedExpenses || []).map((est) => {
               const isMatch =
@@ -2464,7 +2573,7 @@ export default function App() {
                 Boolean(est.linkedEstimatedIds?.includes(editId));
               if (!isMatch) return est;
               if (isEstimatedLinkedFromExisting(est)) {
-                return recomputeEstimatedFromExpenses(est, cleanedExpenses, nextDebtTxs);
+                return recomputeEstimatedFromExpenses(est, nextExpenses, nextDebtTxs);
               }
               return resetEstimatedToPending(est);
             })
@@ -2561,17 +2670,28 @@ export default function App() {
         const nextLoans = editId
           ? (prev.loans || []).filter((l) => l.linkedExpenseId !== editId)
           : prev.loans || [];
-        const nextUpcoming = editId
-          ? prev.upcoming.map((u) =>
-              u.convertedExpenseId === editId
-                ? { ...u, convertedExpenseId: undefined, convertedDebtTxId: newDebtTx.id }
-                : u
-            )
-          : prev.upcoming;
         const nextDebtTxs = [
           ...prev.debtTransactions.filter((t) => !oldSplitDebtIds.has(t.id)),
           newDebtTx,
         ];
+        const nextUpcoming = editId
+          ? prev.upcoming.map((u) => {
+              const isMatch =
+                (oldExp?.linkedUpcomingId && u.id === oldExp.linkedUpcomingId) ||
+                u.convertedExpenseId === editId ||
+                Boolean(u.linkedExpenseIds?.includes(editId));
+              if (!isMatch) return u;
+              if (isUpcomingLinkedFromExisting(u)) {
+                return recomputeUpcomingFromExpenses(
+                  u,
+                  nextExpenses,
+                  nextDebtTxs,
+                  prev.settings.lastUsedAccount || 'cash'
+                );
+              }
+              return { ...u, convertedExpenseId: undefined, convertedDebtTxId: newDebtTx.id };
+            })
+          : prev.upcoming;
         const nextEstimated = editId
           ? (prev.estimatedExpenses || []).map((est) => {
               const isMatch =
@@ -2677,24 +2797,33 @@ export default function App() {
               createdAt: now,
             },
           ];
-      if (editId && existingExp?.linkedUpcomingId) {
-        nextUpcoming = nextUpcoming.map((u) =>
-          u.id === existingExp.linkedUpcomingId
-            ? {
-                ...u,
-                paidAmount: entry.amount,
-                paidDate: entry.date,
-                paidAccount: cashAccount,
-                category: resolvedPair.category,
-                subCategory: resolvedPair.subCategory,
-              }
-            : u
-        );
-      }
-      if (editId && existingExp?.linkedEstimatedId) {
+      if (editId) {
+        nextUpcoming = nextUpcoming.map((u) => {
+          const isMatch =
+            (existingExp?.linkedUpcomingId && u.id === existingExp.linkedUpcomingId) ||
+            u.convertedExpenseId === editId ||
+            Boolean(u.linkedExpenseIds?.includes(editId));
+          if (!isMatch) return u;
+          if (isUpcomingLinkedFromExisting(u)) {
+            return recomputeUpcomingFromExpenses(
+              u,
+              nextExpenses,
+              nextDebtTxs,
+              prev.settings.lastUsedAccount || 'cash'
+            );
+          }
+          return {
+            ...u,
+            paidAmount: entry.amount,
+            paidDate: entry.date,
+            paidAccount: cashAccount,
+            category: resolvedPair.category,
+            subCategory: resolvedPair.subCategory,
+          };
+        });
         nextEstimated = nextEstimated.map((est) => {
           const isMatch =
-            est.id === existingExp.linkedEstimatedId ||
+            (existingExp?.linkedEstimatedId && est.id === existingExp.linkedEstimatedId) ||
             est.linkedExpenseId === editId ||
             Boolean(est.linkedEstimatedIds?.includes(editId));
           if (!isMatch) return est;
@@ -2780,6 +2909,21 @@ export default function App() {
             );
           nextDebtTxs = nextDebtTxs.map((t) => (t.id === targetTx.id ? updatedTx : t));
           nextExpenses = reconciledExp;
+          const extraExpIds = new Set<string>([expId]);
+          for (const st of targetTx.settlements || []) {
+            if (st.linkedExpenseId) extraExpIds.add(st.linkedExpenseId);
+          }
+          const synced = syncLinkedPlansForIds(
+            nextEstimated,
+            nextUpcoming,
+            nextExpenses,
+            nextDebtTxs,
+            prev.settings.lastUsedAccount || 'cash',
+            extraExpIds,
+            new Set([targetTx.id])
+          );
+          nextEstimated = synced.nextEstimated;
+          nextUpcoming = synced.nextUpcoming;
         }
       } else if (editId && existingExp?.linkedDebtTxId) {
         nextDebtTxs = nextDebtTxs.map((t) =>
@@ -2907,16 +3051,6 @@ export default function App() {
           : dispBn.primaryLabel
         : getAccountLabel(targetExp.account, lang);
 
-      const affectedUpcoming = cur.upcoming.filter(
-        (u) => u.id === linkedUpcomingId || u.convertedExpenseId === id
-      );
-      const affectedEstimated = (cur.estimatedExpenses || []).filter(
-        (est) =>
-          est.id === linkedEstimatedId ||
-          est.linkedExpenseId === id ||
-          Boolean(est.linkedEstimatedIds?.includes(id))
-      );
-
       let removedExpenses: ExpenseEntry[] = [targetExp];
       let removedDebtTxs: DebtTransaction[] = [];
       let removedLoans: LoanEntry[] = [];
@@ -3035,6 +3169,28 @@ export default function App() {
       }
 
       const trashAmount = roundMoney(removedExpenses.reduce((s, e) => s + e.amount, 0));
+      const allRemovedExpIds = new Set(removedExpenses.map((e) => e.id));
+      allRemovedExpIds.add(id);
+      const allRemovedDebtIds = new Set(removedDebtTxs.map((t) => t.id));
+      const affectedUpcoming = cur.upcoming.filter(
+        (u) =>
+          u.id === linkedUpcomingId ||
+          (u.convertedExpenseId && allRemovedExpIds.has(u.convertedExpenseId)) ||
+          (u.convertedDebtTxId && allRemovedDebtIds.has(u.convertedDebtTxId)) ||
+          Boolean(u.linkedExpenseIds?.some((eid) => allRemovedExpIds.has(eid))) ||
+          Boolean(u.linkedDebtTxIds?.some((did) => allRemovedDebtIds.has(did))) ||
+          removedExpenses.some((e) => e.linkedUpcomingId === u.id) ||
+          removedDebtTxs.some((t) => t.linkedUpcomingId === u.id)
+      );
+      const affectedEstimated = (cur.estimatedExpenses || []).filter(
+        (est) =>
+          est.id === linkedEstimatedId ||
+          (est.linkedExpenseId && allRemovedExpIds.has(est.linkedExpenseId)) ||
+          Boolean(est.linkedEstimatedIds?.some((eid) => allRemovedExpIds.has(eid))) ||
+          Boolean(est.linkedDebtTxIds?.some((did) => allRemovedDebtIds.has(did))) ||
+          removedExpenses.some((e) => e.linkedEstimatedId === est.id) ||
+          removedDebtTxs.some((t) => t.linkedEstimatedId === est.id)
+      );
 
       moveToTrash(
         'expense',
@@ -3111,30 +3267,15 @@ export default function App() {
             }
           }
 
-          const nextUpcoming = filtered.upcoming.map((u) =>
-            u.id === linkedUpcomingId || u.convertedExpenseId === id
-              ? {
-                  ...u,
-                  completed: false,
-                  convertedExpenseId: undefined,
-                  paidDate: undefined,
-                  paidAmount: undefined,
-                  paidAccount: undefined,
-                }
-              : u
+          const { nextEstimated, nextUpcoming } = syncLinkedPlansForIds(
+            filtered.estimatedExpenses || [],
+            filtered.upcoming,
+            nextExpenses,
+            nextDebtTxs,
+            filtered.settings.lastUsedAccount || 'cash',
+            allRemovedExpIds,
+            allRemovedDebtIds
           );
-
-          const nextEstimated = (filtered.estimatedExpenses || []).map((est) => {
-            const isMatch =
-              est.id === linkedEstimatedId ||
-              est.linkedExpenseId === id ||
-              Boolean(est.linkedEstimatedIds?.includes(id));
-            if (!isMatch) return est;
-            if (isEstimatedLinkedFromExisting(est)) {
-              return recomputeEstimatedFromExpenses(est, nextExpenses, nextDebtTxs);
-            }
-            return resetEstimatedToPending(est);
-          });
 
           return {
             ...filtered,
@@ -3191,6 +3332,7 @@ export default function App() {
       }
 
       if (editId && existing) {
+        const wasExistingLinked = isUpcomingLinkedFromExisting(existing);
         const updatedPaidAmt =
           existing.completed && paidUpdates?.paidAmount !== undefined
             ? Math.round(paidUpdates.paidAmount * 100) / 100
@@ -3212,30 +3354,31 @@ export default function App() {
           id: editId,
           completed: existing.completed,
           createdAt: existing.createdAt,
-          paidAmount: updatedPaidAmt,
-          paidDate: updatedPaidDate,
-          paidAccount: updatedPaidAcc,
+          paidAmount: wasExistingLinked ? existing.paidAmount : updatedPaidAmt,
+          paidDate: wasExistingLinked ? existing.paidDate : updatedPaidDate,
+          paidAccount: wasExistingLinked ? existing.paidAccount : updatedPaidAcc,
         };
 
         const noteText = updatedItem.note?.trim()
           ? `${updatedItem.name} (${updatedItem.note.trim()})`
           : updatedItem.name;
 
-        const nextExpenses = existing.completed
-          ? prev.expenses.map((e) =>
-              e.id === existing.convertedExpenseId || e.linkedUpcomingId === editId
-                ? {
-                    ...e,
-                    amount: updatedPaidAmt ?? updatedItem.amount,
-                    category: updatedItem.category,
-                    subCategory: updatedItem.subCategory,
-                    account: updatedPaidAcc || e.account,
-                    date: updatedPaidDate || e.date,
-                    note: noteText,
-                  }
-                : e
-            )
-          : prev.expenses;
+        const nextExpenses =
+          existing.completed && !wasExistingLinked
+            ? prev.expenses.map((e) =>
+                e.id === existing.convertedExpenseId || e.linkedUpcomingId === editId
+                  ? {
+                      ...e,
+                      amount: updatedPaidAmt ?? updatedItem.amount,
+                      category: updatedItem.category,
+                      subCategory: updatedItem.subCategory,
+                      account: updatedPaidAcc || e.account,
+                      date: updatedPaidDate || e.date,
+                      note: noteText,
+                    }
+                  : e
+              )
+            : prev.expenses;
 
         return {
           ...prev,
@@ -3274,30 +3417,215 @@ export default function App() {
   const handleToggleUpcomingComplete = (
     id: string,
     params?: {
+      mode?: 'new' | 'existing';
       account?: CashOrReserveAccountId;
       amount?: number;
       date?: string;
+      linkedExpenseIds?: string[];
+      linkedDebtTxIds?: string[];
     }
   ): boolean => {
-    const currentTarget = dataRef.current.upcoming.find((u) => u.id === id);
+    const cur = dataRef.current;
+    const currentTarget = cur.upcoming.find((u) => u.id === id);
     if (!currentTarget) return false;
     const today = getTodayISO();
     const wasCompleted = currentTarget.completed;
 
     if (!wasCompleted) {
+      if (params?.mode === 'existing') {
+        const wantedExpIds = new Set(params.linkedExpenseIds || []);
+        const wantedDebtIds = new Set(params.linkedDebtTxIds || []);
+        const curExpenseIds = new Set(cur.expenses.map((e) => e.id));
+        const curEstimated = cur.estimatedExpenses || [];
+        const eligibleSelectedDebts = cur.debtTransactions
+          .filter(
+            (tx) =>
+              wantedDebtIds.has(tx.id) &&
+              isDebtTxEligibleForUpcomingLink(
+                tx,
+                curExpenseIds,
+                cur.upcoming,
+                curEstimated,
+                currentTarget.id,
+                cur.expenses
+              )
+          )
+          .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+        const finalDebtIdSet = new Set(eligibleSelectedDebts.map((d) => d.id));
+        const eligibleSelectedExpenses = cur.expenses
+          .filter(
+            (exp) =>
+              wantedExpIds.has(exp.id) &&
+              isExpenseEligibleForUpcomingLink(exp, currentTarget.id, {
+                debtTransactions: cur.debtTransactions,
+                estimatedItems: curEstimated,
+                upcomingItems: cur.upcoming,
+                selectedDebtTxIds: finalDebtIdSet,
+              })
+          )
+          .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+
+        const linkedCount =
+          eligibleSelectedExpenses.length + eligibleSelectedDebts.length;
+        if (linkedCount === 0) return false;
+
+        let linkMsg = '';
+        updateData((prev) => {
+          const target = prev.upcoming.find((u) => u.id === id);
+          if (!target || target.completed) return prev;
+
+          const prevExpenseIds = new Set(prev.expenses.map((e) => e.id));
+          const prevEstimated = prev.estimatedExpenses || [];
+          const selectedDebts = prev.debtTransactions
+            .filter(
+              (tx) =>
+                wantedDebtIds.has(tx.id) &&
+                isDebtTxEligibleForUpcomingLink(
+                  tx,
+                  prevExpenseIds,
+                  prev.upcoming,
+                  prevEstimated,
+                  target.id,
+                  prev.expenses
+                )
+            )
+            .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+          const matchedDebtIdSet = new Set(selectedDebts.map((d) => d.id));
+          const selectedExpenses = prev.expenses
+            .filter(
+              (exp) =>
+                wantedExpIds.has(exp.id) &&
+                isExpenseEligibleForUpcomingLink(exp, target.id, {
+                  debtTransactions: prev.debtTransactions,
+                  estimatedItems: prevEstimated,
+                  upcomingItems: prev.upcoming,
+                  selectedDebtTxIds: matchedDebtIdSet,
+                })
+            )
+            .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+
+          if (selectedExpenses.length + selectedDebts.length === 0) return prev;
+
+          const matchedExpIdSet = new Set(selectedExpenses.map((e) => e.id));
+          const linkedExpIds = selectedExpenses.map((e) => e.id);
+          const linkedDebtIds = selectedDebts.map((d) => d.id);
+          const paidAmt = roundMoney(
+            selectedExpenses.reduce((sum, e) => sum + e.amount, 0) +
+              selectedDebts.reduce((sum, d) => sum + getDebtTxExpensePortion(d), 0)
+          );
+          const allDates = [
+            ...selectedExpenses.map((e) => e.date),
+            ...selectedDebts.map((d) => d.date),
+          ].sort((a, b) => a.localeCompare(b));
+          const latestDate = allDates[allDates.length - 1] || today;
+          const paidAcc = pickLargestExpenseAccount(
+            selectedExpenses,
+            prev.settings.lastUsedAccount || 'cash'
+          );
+
+          const upPair = resolveTwoLevelCategory(
+            target.category,
+            target.subCategory,
+            prev.customCategories,
+            prev.customParentCategories
+          );
+
+          let nextRecurringId = target.nextRecurringItemId;
+          let nextMonthNewItem: UpcomingItem | null = null;
+          if (target.isMonthlyRecurring) {
+            const nextMonth = getNextMonthKey(target.monthKey);
+            const alreadyExists = prev.upcoming.some(
+              (u) =>
+                u.id === target.nextRecurringItemId ||
+                (u.monthKey === nextMonth &&
+                  u.name.trim().toLowerCase() === target.name.trim().toLowerCase())
+            );
+            if (!alreadyExists) {
+              const rawDay = Number(target.expectedDate.slice(8, 10)) || 1;
+              const maxDay = getDaysInMonth(nextMonth);
+              const clampedDay = String(Math.min(maxDay, Math.max(1, rawDay))).padStart(
+                2,
+                '0'
+              );
+              nextRecurringId = generateId();
+              nextMonthNewItem = {
+                id: nextRecurringId,
+                name: target.name,
+                amount: target.amount,
+                expectedDate: `${nextMonth}-${clampedDay}`,
+                category: upPair.category,
+                subCategory: upPair.subCategory,
+                note: target.note || '',
+                isMonthlyRecurring: true,
+                monthKey: nextMonth,
+                completed: false,
+                createdAt: Date.now() + 1,
+              };
+            }
+          }
+
+          linkMsg = nextMonthNewItem
+            ? isEn
+              ? `Linked ${selectedExpenses.length + selectedDebts.length} item(s) to ${target.name} & added for next month`
+              : `${target.name}-এর সাথে ${formatDigits(selectedExpenses.length + selectedDebts.length, lang)}টি খরচ যুক্ত হয়েছে এবং পরের মাসের বিল তৈরি হয়েছে`
+            : isEn
+              ? `Linked ${selectedExpenses.length + selectedDebts.length} item(s) to ${target.name}`
+              : `${target.name}-এর সাথে ${formatDigits(selectedExpenses.length + selectedDebts.length, lang)}টি খরচ যুক্ত হয়েছে`;
+
+          const updatedUpcoming = prev.upcoming.map((u) =>
+            u.id === id
+              ? {
+                  ...u,
+                  completed: true,
+                  paidDate: latestDate,
+                  paidAmount: paidAmt,
+                  paidAccount: paidAcc,
+                  convertedExpenseId: linkedExpIds[0],
+                  convertedDebtTxId: undefined,
+                  linkedExpenseIds: linkedExpIds.length > 0 ? linkedExpIds : undefined,
+                  linkedDebtTxIds: linkedDebtIds.length > 0 ? linkedDebtIds : undefined,
+                  completionMode: 'linked' as const,
+                  nextRecurringItemId: nextRecurringId,
+                }
+              : u
+          );
+          if (nextMonthNewItem) {
+            updatedUpcoming.push(nextMonthNewItem);
+          }
+
+          return {
+            ...prev,
+            expenses: prev.expenses.map((exp) =>
+              matchedExpIdSet.has(exp.id) ? { ...exp, linkedUpcomingId: target.id } : exp
+            ),
+            debtTransactions: prev.debtTransactions.map((tx) =>
+              matchedDebtIdSet.has(tx.id) ? { ...tx, linkedUpcomingId: target.id } : tx
+            ),
+            upcoming: updatedUpcoming,
+          };
+        });
+
+        notify(
+          linkMsg ||
+            (isEn
+              ? `Linked ${linkedCount} item(s) to ${currentTarget.name}`
+              : `${currentTarget.name}-এর সাথে ${formatDigits(linkedCount, lang)}টি খরচ যুক্ত হয়েছে`),
+          () => handleToggleUpcomingComplete(id)
+        );
+        return true;
+      }
+
       const checkAmt = roundMoney(params?.amount ?? currentTarget.amount);
       const checkDate = params?.date || today;
       if (!Number.isFinite(checkAmt) || checkAmt <= 0 || !checkDate) return false;
-    }
 
-    let msg = '';
-    let changed = false;
-    updateData((prev) => {
-      const target = prev.upcoming.find((u) => u.id === id);
-      if (!target) return prev;
-      changed = true;
+      let msg = '';
+      let changed = false;
+      updateData((prev) => {
+        const target = prev.upcoming.find((u) => u.id === id);
+        if (!target || target.completed) return prev;
+        changed = true;
 
-      if (!target.completed) {
         const usedAcc: CashOrReserveAccountId =
           params?.account || prev.settings.lastUsedAccount || 'cash';
         const paidAmt = Math.round((params?.amount ?? target.amount) * 100) / 100;
@@ -3374,6 +3702,9 @@ export default function App() {
                 paidAmount: paidAmt,
                 paidAccount: usedAcc,
                 convertedExpenseId: expenseId,
+                linkedExpenseIds: undefined,
+                linkedDebtTxIds: undefined,
+                completionMode: 'created' as const,
                 nextRecurringItemId: nextRecurringId,
               }
             : u
@@ -3393,57 +3724,185 @@ export default function App() {
               : prev.settings.lastUsedAccount,
           },
         };
-      } else {
-        msg = isEn
-          ? 'Marked as unpaid and balance restored'
-          : 'অপরিশোধিত অবস্থায় ফেরানো হয়েছে এবং ব্যালেন্স পুনরুদ্ধার হয়েছে';
-        const convId = target.convertedExpenseId;
-        const convDebtId = target.convertedDebtTxId;
-        const autoNextId = target.nextRecurringItemId;
-        return {
+      });
+      if (!changed) return false;
+      notify(
+        msg ||
+          (isEn
+            ? `${currentTarget.name} added to daily expenses`
+            : `${currentTarget.name} দৈনিক খরচে যুক্ত হয়েছে`),
+        () => handleToggleUpcomingComplete(id)
+      );
+      return true;
+    }
+
+    // Unticking a completed Fixed Bill (UpcomingItem)
+    const mode = getUpcomingCompletionMode(currentTarget);
+    const snapshotItem: UpcomingItem = {
+      ...currentTarget,
+      linkedExpenseIds: currentTarget.linkedExpenseIds
+        ? [...currentTarget.linkedExpenseIds]
+        : undefined,
+      linkedDebtTxIds: currentTarget.linkedDebtTxIds
+        ? [...currentTarget.linkedDebtTxIds]
+        : undefined,
+    };
+    const initialLinkedIdsSet = new Set(getUpcomingLinkedExpenseIds(currentTarget));
+    const linkedExpenseIdsSnapshot = Array.from(
+      new Set([
+        ...initialLinkedIdsSet,
+        ...cur.expenses.filter((e) => e.linkedUpcomingId === id).map((e) => e.id),
+      ])
+    );
+    const initialLinkedDebtIdsSet = new Set(getUpcomingLinkedDebtIds(currentTarget));
+    const linkedDebtIdsSnapshot = Array.from(
+      new Set([
+        ...initialLinkedDebtIdsSet,
+        ...cur.debtTransactions.filter((t) => t.linkedUpcomingId === id).map((t) => t.id),
+      ])
+    );
+    const autoNextSnapshot = currentTarget.nextRecurringItemId
+      ? cur.upcoming.find(
+          (u) => u.id === currentTarget.nextRecurringItemId && !u.completed
+        )
+      : undefined;
+
+    let changed = false;
+    updateData((prev) => {
+      const target = prev.upcoming.find((u) => u.id === id);
+      if (!target || !target.completed) return prev;
+      changed = true;
+
+      const liveMode = getUpcomingCompletionMode(target);
+      const liveLinkedIdsSet = new Set(getUpcomingLinkedExpenseIds(target));
+      const liveLinkedDebtIdsSet = new Set(getUpcomingLinkedDebtIds(target));
+      const autoNextId = target.nextRecurringItemId;
+
+      if (liveMode === 'linked') {
+        // SAFETY GUARD: Fixed Bills completed in 'linked' ("Already recorded") mode are strictly UNLINK-ONLY.
+        // We only clear `linkedUpcomingId` on linked ExpenseEntry and DebtTransaction records and reset the bill.
+        const nextState: HisabData = {
           ...prev,
-          loans: convId
-            ? (prev.loans || []).filter((l) => l.linkedExpenseId !== convId)
-            : prev.loans || [],
-          expenses: prev.expenses.filter(
-            (e) =>
-              e.linkedUpcomingId !== id &&
-              (!convId || e.id !== convId) &&
-              (!convDebtId || e.linkedDebtTxId !== convDebtId)
+          expenses: prev.expenses.map((e) =>
+            e.linkedUpcomingId === id || liveLinkedIdsSet.has(e.id)
+              ? { ...e, linkedUpcomingId: undefined }
+              : e
           ),
-          debtTransactions: convDebtId
-            ? prev.debtTransactions.filter((t) => t.id !== convDebtId)
-            : prev.debtTransactions,
+          debtTransactions: prev.debtTransactions.map((t) =>
+            t.linkedUpcomingId === id || liveLinkedDebtIdsSet.has(t.id)
+              ? { ...t, linkedUpcomingId: undefined }
+              : t
+          ),
           upcoming: prev.upcoming
             .filter((u) => !(autoNextId && u.id === autoNextId && !u.completed))
-            .map((u) =>
-              u.id === id
-                ? {
-                    ...u,
-                    completed: false,
-                    paidDate: undefined,
-                    paidAmount: undefined,
-                    paidAccount: undefined,
-                    nextRecurringItemId: undefined,
-                    convertedExpenseId: undefined,
-                    convertedDebtTxId: undefined,
-                  }
-                : u
-            ),
+            .map((u) => (u.id === id ? resetUpcomingToPending(u, true) : u)),
         };
+        assertLinkedModeUnchangedInDev('untick', prev, nextState, computeAccountBalances);
+        return nextState;
       }
+
+      // SAFETY GUARD: Only delete linked created expense/debt for 'created' mode
+      const convId = target.convertedExpenseId;
+      const convDebtId = target.convertedDebtTxId;
+      return {
+        ...prev,
+        loans: convId
+          ? (prev.loans || []).filter((l) => l.linkedExpenseId !== convId)
+          : prev.loans || [],
+        expenses: prev.expenses.filter(
+          (e) =>
+            e.linkedUpcomingId !== id &&
+            (!convId || e.id !== convId) &&
+            (!convDebtId || e.linkedDebtTxId !== convDebtId)
+        ),
+        debtTransactions: convDebtId
+          ? prev.debtTransactions.filter((t) => t.id !== convDebtId)
+          : prev.debtTransactions,
+        upcoming: prev.upcoming
+          .filter((u) => !(autoNextId && u.id === autoNextId && !u.completed))
+          .map((u) => (u.id === id ? resetUpcomingToPending(u, true) : u)),
+      };
     });
     if (!changed) return false;
-    if (!msg) {
-      msg = !wasCompleted
-        ? isEn
-          ? `${currentTarget.name} added to daily expenses`
-          : `${currentTarget.name} দৈনিক খরচে যুক্ত হয়েছে`
-        : isEn
-          ? 'Marked as unpaid and balance restored'
-          : 'অপরিশোধিত অবস্থায় ফেরানো হয়েছে এবং ব্যালেন্স পুনরুদ্ধার হয়েছে';
+
+    if (mode === 'linked') {
+      const undoUntickLinked = () => {
+        const snapExpIdSet = new Set(linkedExpenseIdsSnapshot);
+        const snapDebtIdSet = new Set(linkedDebtIdsSnapshot);
+        updateData((prev) => {
+          if (!prev.upcoming.some((u) => u.id === id)) return prev;
+          const prevEst = prev.estimatedExpenses || [];
+          const nextExpIds = new Set(prev.expenses.map((e) => e.id));
+          const eligibleDebtSet = new Set(
+            prev.debtTransactions
+              .filter(
+                (tx) =>
+                  snapDebtIdSet.has(tx.id) &&
+                  isDebtTxEligibleForUpcomingLink(
+                    tx,
+                    nextExpIds,
+                    prev.upcoming,
+                    prevEst,
+                    id,
+                    prev.expenses
+                  )
+              )
+              .map((tx) => tx.id)
+          );
+          const nextExpenses = prev.expenses.map((exp) =>
+            snapExpIdSet.has(exp.id) &&
+            isExpenseEligibleForUpcomingLink(exp, id, {
+              debtTransactions: prev.debtTransactions,
+              estimatedItems: prevEst,
+              upcomingItems: prev.upcoming,
+              selectedDebtTxIds: eligibleDebtSet,
+            })
+              ? { ...exp, linkedUpcomingId: id }
+              : exp
+          );
+          const nextDebtTxs = prev.debtTransactions.map((tx) =>
+            eligibleDebtSet.has(tx.id) ? { ...tx, linkedUpcomingId: id } : tx
+          );
+          let nextUpcoming = prev.upcoming.map((u) =>
+            u.id === id
+              ? recomputeUpcomingFromExpenses(
+                  snapshotItem,
+                  nextExpenses,
+                  nextDebtTxs,
+                  prev.settings.lastUsedAccount || 'cash'
+                )
+              : u
+          );
+          if (
+            autoNextSnapshot &&
+            !nextUpcoming.some((u) => u.id === autoNextSnapshot.id)
+          ) {
+            nextUpcoming = [...nextUpcoming, autoNextSnapshot];
+          }
+          return {
+            ...prev,
+            expenses: nextExpenses,
+            debtTransactions: nextDebtTxs,
+            upcoming: nextUpcoming,
+          };
+        });
+        notify(isEn ? 'Re-linked to fixed bill' : 'বিলের সাথে পুনরায় যুক্ত হয়েছে');
+      };
+
+      notify(
+        isEn
+          ? 'Marked as unpaid and expenses unlinked'
+          : 'অপরিশোধিত অবস্থায় ফেরানো হয়েছে এবং খরচের সংযোগ খোলা হয়েছে',
+        undoUntickLinked
+      );
+      return true;
     }
-    notify(msg, !wasCompleted ? () => handleToggleUpcomingComplete(id) : undefined);
+
+    notify(
+      isEn
+        ? 'Marked as unpaid and balance restored'
+        : 'অপরিশোধিত অবস্থায় ফেরানো হয়েছে এবং ব্যালেন্স পুনরুদ্ধার হয়েছে'
+    );
     return true;
   };
 
@@ -3513,6 +3972,19 @@ export default function App() {
         e.linkedLoanId === loanId ||
         Boolean(e.linkedLoanRepaymentId && repIds.has(e.linkedLoanRepaymentId))
     );
+    const removedExpIds = new Set(removedExpenses.map((e) => e.id));
+    const affectedUpcoming = cur.upcoming.filter(
+      (u) =>
+        (u.convertedExpenseId && removedExpIds.has(u.convertedExpenseId)) ||
+        Boolean(u.linkedExpenseIds?.some((eid) => removedExpIds.has(eid))) ||
+        removedExpenses.some((e) => e.linkedUpcomingId === u.id)
+    );
+    const affectedEstimated = (cur.estimatedExpenses || []).filter(
+      (est) =>
+        (est.linkedExpenseId && removedExpIds.has(est.linkedExpenseId)) ||
+        Boolean(est.linkedEstimatedIds?.some((eid) => removedExpIds.has(eid))) ||
+        removedExpenses.some((e) => e.linkedEstimatedId === est.id)
+    );
     moveToTrash(
       'loan',
       `ঋণ: ${targetLoan.lenderName}`,
@@ -3524,7 +3996,34 @@ export default function App() {
         loans: [targetLoan],
         loanRepayments: removedRepayments,
         expenses: removedExpenses,
-      }
+        modifiedBefore:
+          affectedUpcoming.length > 0 || affectedEstimated.length > 0
+            ? {
+                ...(affectedUpcoming.length > 0 ? { upcoming: affectedUpcoming } : {}),
+                ...(affectedEstimated.length > 0
+                  ? { estimatedExpenses: affectedEstimated }
+                  : {}),
+              }
+            : undefined,
+      },
+      removedExpIds.size > 0
+        ? (filtered) => {
+            const { nextEstimated, nextUpcoming } = syncLinkedPlansForIds(
+              filtered.estimatedExpenses || [],
+              filtered.upcoming,
+              filtered.expenses,
+              filtered.debtTransactions,
+              filtered.settings.lastUsedAccount || 'cash',
+              removedExpIds,
+              new Set()
+            );
+            return {
+              ...filtered,
+              upcoming: nextUpcoming,
+              estimatedExpenses: nextEstimated,
+            };
+          }
+        : undefined
     );
   };
 
@@ -3641,10 +4140,25 @@ export default function App() {
         ? (prev.loanRepayments || []).map((r) => (r.id === editId ? savedRep : r))
         : [...(prev.loanRepayments || []), savedRep];
 
+      const touchedExpIds = new Set<string>();
+      if (oldRep?.linkedExpenseId) touchedExpIds.add(oldRep.linkedExpenseId);
+      if (linkedExpenseId) touchedExpIds.add(linkedExpenseId);
+      const synced = syncLinkedPlansForIds(
+        prev.estimatedExpenses || [],
+        prev.upcoming,
+        nextExpenses,
+        prev.debtTransactions,
+        prev.settings.lastUsedAccount || 'cash',
+        touchedExpIds,
+        new Set()
+      );
+
       return {
         ...prev,
         loanRepayments: nextReps,
         expenses: nextExpenses,
+        estimatedExpenses: synced.nextEstimated,
+        upcoming: synced.nextUpcoming,
         settings: {
           ...prev.settings,
           lastUsedAccount:
@@ -3678,6 +4192,19 @@ export default function App() {
     const removedExpenses = cur.expenses.filter(
       (e) => e.id === targetRep.linkedExpenseId || e.linkedLoanRepaymentId === repaymentId
     );
+    const removedExpIds = new Set(removedExpenses.map((e) => e.id));
+    const affectedUpcoming = cur.upcoming.filter(
+      (u) =>
+        (u.convertedExpenseId && removedExpIds.has(u.convertedExpenseId)) ||
+        Boolean(u.linkedExpenseIds?.some((eid) => removedExpIds.has(eid))) ||
+        removedExpenses.some((e) => e.linkedUpcomingId === u.id)
+    );
+    const affectedEstimated = (cur.estimatedExpenses || []).filter(
+      (est) =>
+        (est.linkedExpenseId && removedExpIds.has(est.linkedExpenseId)) ||
+        Boolean(est.linkedEstimatedIds?.some((eid) => removedExpIds.has(eid))) ||
+        removedExpenses.some((e) => e.linkedEstimatedId === est.id)
+    );
     moveToTrash(
       'loan',
       `ঋণ পরিশোধ: ${lenderName}`,
@@ -3689,7 +4216,34 @@ export default function App() {
         partyOrSubject: lenderName,
         loanRepayments: [targetRep],
         expenses: removedExpenses,
-      }
+        modifiedBefore:
+          affectedUpcoming.length > 0 || affectedEstimated.length > 0
+            ? {
+                ...(affectedUpcoming.length > 0 ? { upcoming: affectedUpcoming } : {}),
+                ...(affectedEstimated.length > 0
+                  ? { estimatedExpenses: affectedEstimated }
+                  : {}),
+              }
+            : undefined,
+      },
+      removedExpIds.size > 0
+        ? (filtered) => {
+            const { nextEstimated, nextUpcoming } = syncLinkedPlansForIds(
+              filtered.estimatedExpenses || [],
+              filtered.upcoming,
+              filtered.expenses,
+              filtered.debtTransactions,
+              filtered.settings.lastUsedAccount || 'cash',
+              removedExpIds,
+              new Set()
+            );
+            return {
+              ...filtered,
+              upcoming: nextUpcoming,
+              estimatedExpenses: nextEstimated,
+            };
+          }
+        : undefined
     );
   };
 
@@ -3697,22 +4251,29 @@ export default function App() {
     const cur = dataRef.current;
     const target = cur.upcoming.find((u) => u.id === id);
     if (!target) return;
+    const mode = getUpcomingCompletionMode(target);
+    const isLinkedMode = target.completed && mode === 'linked';
+    const linkedIdsSet = new Set(getUpcomingLinkedExpenseIds(target));
+    const linkedDebtIdsSet = new Set(getUpcomingLinkedDebtIds(target));
     const convId = target.convertedExpenseId;
     const convDebtId = target.convertedDebtTxId;
-    const removedExpenses = target.completed
-      ? cur.expenses.filter(
-          (e) =>
-            e.linkedUpcomingId === id ||
-            (convId && e.id === convId) ||
-            (convDebtId && e.linkedDebtTxId === convDebtId)
-        )
-      : [];
+
+    // SAFETY GUARD: Deleting a Fixed Bill completed in 'linked' ("Already recorded") mode is UNLINK-ONLY.
+    const removedExpenses =
+      target.completed && mode === 'created'
+        ? cur.expenses.filter(
+            (e) =>
+              e.linkedUpcomingId === id ||
+              (convId && e.id === convId) ||
+              (convDebtId && e.linkedDebtTxId === convDebtId)
+          )
+        : [];
     const removedDebtTxs =
-      target.completed && convDebtId
+      target.completed && mode === 'created' && convDebtId
         ? cur.debtTransactions.filter((t) => t.id === convDebtId)
         : [];
     const removedLoans =
-      target.completed && convId
+      target.completed && mode === 'created' && convId
         ? (cur.loans || []).filter((l) => l.linkedExpenseId === convId)
         : [];
     const emoji =
@@ -3736,7 +4297,32 @@ export default function App() {
         expenses: removedExpenses,
         debtTransactions: removedDebtTxs,
         loans: removedLoans,
-      }
+      },
+      isLinkedMode
+        ? (filtered, prev) => {
+            // SAFETY GUARD: UNLINK-ONLY for 'linked' mode — preserve every ExpenseEntry & DebtTransaction.
+            const nextState: HisabData = {
+              ...filtered,
+              expenses: filtered.expenses.map((e) =>
+                e.linkedUpcomingId === id || linkedIdsSet.has(e.id)
+                  ? { ...e, linkedUpcomingId: undefined }
+                  : e
+              ),
+              debtTransactions: filtered.debtTransactions.map((t) =>
+                t.linkedUpcomingId === id || linkedDebtIdsSet.has(t.id)
+                  ? { ...t, linkedUpcomingId: undefined }
+                  : t
+              ),
+            };
+            assertLinkedModeUnchangedInDev('delete', prev, nextState, computeAccountBalances);
+            return nextState;
+          }
+        : undefined,
+      isLinkedMode
+        ? isEn
+          ? `"${target.name}" deleted and expenses unlinked`
+          : `“${target.name}” মুছে ফেলা হয়েছে এবং খরচের সংযোগ খোলা হয়েছে`
+        : undefined
     );
   };
 
@@ -3892,13 +4478,8 @@ export default function App() {
         const wantedExpIds = new Set(params.linkedExpenseIds || []);
         const wantedDebtIds = new Set(params.linkedDebtTxIds || []);
         const curExpenseIds = new Set(cur.expenses.map((e) => e.id));
-        const eligibleSelectedExpenses = cur.expenses
-          .filter(
-            (exp) =>
-              wantedExpIds.has(exp.id) &&
-              isExpenseEligibleForEstimatedLink(exp, currentTarget.id)
-          )
-          .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+        const curEstimated = cur.estimatedExpenses || [];
+        const curUpcoming = cur.upcoming || [];
         const eligibleSelectedDebts = cur.debtTransactions
           .filter(
             (tx) =>
@@ -3906,9 +4487,24 @@ export default function App() {
               isDebtTxEligibleForEstimatedLink(
                 tx,
                 curExpenseIds,
-                cur.estimatedExpenses || [],
-                currentTarget.id
+                curEstimated,
+                currentTarget.id,
+                curUpcoming,
+                cur.expenses
               )
+          )
+          .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+        const finalDebtIdSet = new Set(eligibleSelectedDebts.map((d) => d.id));
+        const eligibleSelectedExpenses = cur.expenses
+          .filter(
+            (exp) =>
+              wantedExpIds.has(exp.id) &&
+              isExpenseEligibleForEstimatedLink(exp, currentTarget.id, {
+                debtTransactions: cur.debtTransactions,
+                estimatedItems: curEstimated,
+                upcomingItems: curUpcoming,
+                selectedDebtTxIds: finalDebtIdSet,
+              })
           )
           .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
 
@@ -3922,25 +4518,38 @@ export default function App() {
           if (!target || target.completed) return prev;
 
           const prevExpenseIds = new Set(prev.expenses.map((e) => e.id));
-          const selectedExpenses = prev.expenses
-            .filter(
-              (exp) =>
-                wantedExpIds.has(exp.id) &&
-                isExpenseEligibleForEstimatedLink(exp, target.id)
-            )
-            .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+          const prevUpcoming = prev.upcoming || [];
           const selectedDebts = prev.debtTransactions
             .filter(
               (tx) =>
                 wantedDebtIds.has(tx.id) &&
-                isDebtTxEligibleForEstimatedLink(tx, prevExpenseIds, list, target.id)
+                isDebtTxEligibleForEstimatedLink(
+                  tx,
+                  prevExpenseIds,
+                  list,
+                  target.id,
+                  prevUpcoming,
+                  prev.expenses
+                )
+            )
+            .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+          const matchedDebtIdSet = new Set(selectedDebts.map((d) => d.id));
+          const selectedExpenses = prev.expenses
+            .filter(
+              (exp) =>
+                wantedExpIds.has(exp.id) &&
+                isExpenseEligibleForEstimatedLink(exp, target.id, {
+                  debtTransactions: prev.debtTransactions,
+                  estimatedItems: list,
+                  upcomingItems: prevUpcoming,
+                  selectedDebtTxIds: matchedDebtIdSet,
+                })
             )
             .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
 
           if (selectedExpenses.length + selectedDebts.length === 0) return prev;
 
           const matchedExpIdSet = new Set(selectedExpenses.map((e) => e.id));
-          const matchedDebtIdSet = new Set(selectedDebts.map((d) => d.id));
           const linkedExpIds = selectedExpenses.map((e) => e.id);
           const linkedDebtIds = selectedDebts.map((d) => d.id);
           const actualAmt = roundMoney(
@@ -4164,22 +4773,39 @@ export default function App() {
         const snapDebtIdSet = new Set(linkedDebtIdsSnapshot);
         updateData((prev) => {
           const estList = prev.estimatedExpenses || [];
+          const prevUpcoming = prev.upcoming || [];
           const exists = estList.some((e) => e.id === id);
           if (!exists) return prev;
+          const prevExpIds = new Set(prev.expenses.map((e) => e.id));
+          const eligibleDebtSet = new Set(
+            prev.debtTransactions
+              .filter(
+                (tx) =>
+                  snapDebtIdSet.has(tx.id) &&
+                  isDebtTxEligibleForEstimatedLink(
+                    tx,
+                    prevExpIds,
+                    estList,
+                    id,
+                    prevUpcoming,
+                    prev.expenses
+                  )
+              )
+              .map((tx) => tx.id)
+          );
           const nextExpenses = prev.expenses.map((exp) =>
             snapExpIdSet.has(exp.id) &&
-            !exp.linkedEstimatedId &&
-            isExpenseEligibleForEstimatedLink(exp, id)
+            isExpenseEligibleForEstimatedLink(exp, id, {
+              debtTransactions: prev.debtTransactions,
+              estimatedItems: estList,
+              upcomingItems: prevUpcoming,
+              selectedDebtTxIds: eligibleDebtSet,
+            })
               ? { ...exp, linkedEstimatedId: id }
               : exp
           );
-          const nextExpIds = new Set(nextExpenses.map((e) => e.id));
           const nextDebtTxs = prev.debtTransactions.map((tx) =>
-            snapDebtIdSet.has(tx.id) &&
-            !tx.linkedEstimatedId &&
-            isDebtTxEligibleForEstimatedLink(tx, nextExpIds, estList, id)
-              ? { ...tx, linkedEstimatedId: id }
-              : tx
+            eligibleDebtSet.has(tx.id) ? { ...tx, linkedEstimatedId: id } : tx
           );
           return {
             ...prev,
@@ -5909,11 +6535,16 @@ export default function App() {
         ...(prev.estimatedExpenses || []),
         ...analysis.validEstimated,
       ];
-      const sanitizedDebtTxs = analysis.validDebtTransactions.map((dt) =>
-        analysis.stripDebtEstimatedLinks.has(dt.id)
-          ? { ...dt, linkedEstimatedId: undefined }
-          : dt
-      );
+      const sanitizedDebtTxs = analysis.validDebtTransactions.map((dt) => {
+        const stripEst = analysis.stripDebtEstimatedLinks.has(dt.id);
+        const stripUp = analysis.stripDebtUpcomingLinks.has(dt.id);
+        if (!stripEst && !stripUp) return dt;
+        return {
+          ...dt,
+          ...(stripEst ? { linkedEstimatedId: undefined } : {}),
+          ...(stripUp ? { linkedUpcomingId: undefined } : {}),
+        };
+      });
       let nextDebtTxs = [...prev.debtTransactions, ...sanitizedDebtTxs];
 
       // If a restored estimated item was completed in "already recorded" mode, re-attach unlinked expenses & loan/credit records that still exist
@@ -5921,25 +6552,93 @@ export default function App() {
         if (!restoredEst.completed || !isEstimatedLinkedFromExisting(restoredEst)) continue;
         const origExpIds = new Set(getEstimatedLinkedExpenseIds(restoredEst));
         const origDebtIds = new Set(getEstimatedLinkedDebtIds(restoredEst));
+        const curExpIds = new Set(nextExpenses.map((e) => e.id));
+        const eligibleDebtIdSet = new Set(
+          nextDebtTxs
+            .filter(
+              (dt) =>
+                origDebtIds.has(dt.id) &&
+                !dt.linkedEstimatedId &&
+                isDebtTxEligibleForEstimatedLink(
+                  dt,
+                  curExpIds,
+                  nextEstimated,
+                  restoredEst.id,
+                  nextUpcoming,
+                  nextExpenses
+                )
+            )
+            .map((dt) => dt.id)
+        );
         nextExpenses = nextExpenses.map((e) =>
           origExpIds.has(e.id) &&
           !e.linkedEstimatedId &&
-          isExpenseEligibleForEstimatedLink(e, restoredEst.id)
+          isExpenseEligibleForEstimatedLink(e, restoredEst.id, {
+            debtTransactions: nextDebtTxs,
+            estimatedItems: nextEstimated,
+            upcomingItems: nextUpcoming,
+            selectedDebtTxIds: eligibleDebtIdSet,
+          })
             ? { ...e, linkedEstimatedId: restoredEst.id }
             : e
         );
-        const curExpIds = new Set(nextExpenses.map((e) => e.id));
         nextDebtTxs = nextDebtTxs.map((dt) =>
-          origDebtIds.has(dt.id) &&
-          !dt.linkedEstimatedId &&
-          isDebtTxEligibleForEstimatedLink(dt, curExpIds, nextEstimated, restoredEst.id)
-            ? { ...dt, linkedEstimatedId: restoredEst.id }
-            : dt
+          eligibleDebtIdSet.has(dt.id) ? { ...dt, linkedEstimatedId: restoredEst.id } : dt
         );
         nextEstimated = nextEstimated.map((e) =>
           e.id === restoredEst.id
             ? recomputeEstimatedFromExpenses(e, nextExpenses, nextDebtTxs)
             : e
+        );
+      }
+
+      // If a restored fixed bill was completed in "already recorded" mode, re-attach unlinked expenses & loan/credit records that still exist
+      for (const restoredUp of analysis.validUpcoming) {
+        if (!restoredUp.completed || !isUpcomingLinkedFromExisting(restoredUp)) continue;
+        const origExpIds = new Set(getUpcomingLinkedExpenseIds(restoredUp));
+        const origDebtIds = new Set(getUpcomingLinkedDebtIds(restoredUp));
+        const curExpIds = new Set(nextExpenses.map((e) => e.id));
+        const eligibleDebtIdSet = new Set(
+          nextDebtTxs
+            .filter(
+              (dt) =>
+                origDebtIds.has(dt.id) &&
+                !dt.linkedUpcomingId &&
+                isDebtTxEligibleForUpcomingLink(
+                  dt,
+                  curExpIds,
+                  nextUpcoming,
+                  nextEstimated,
+                  restoredUp.id,
+                  nextExpenses
+                )
+            )
+            .map((dt) => dt.id)
+        );
+        nextExpenses = nextExpenses.map((e) =>
+          origExpIds.has(e.id) &&
+          !e.linkedUpcomingId &&
+          isExpenseEligibleForUpcomingLink(e, restoredUp.id, {
+            debtTransactions: nextDebtTxs,
+            estimatedItems: nextEstimated,
+            upcomingItems: nextUpcoming,
+            selectedDebtTxIds: eligibleDebtIdSet,
+          })
+            ? { ...e, linkedUpcomingId: restoredUp.id }
+            : e
+        );
+        nextDebtTxs = nextDebtTxs.map((dt) =>
+          eligibleDebtIdSet.has(dt.id) ? { ...dt, linkedUpcomingId: restoredUp.id } : dt
+        );
+        nextUpcoming = nextUpcoming.map((u) =>
+          u.id === restoredUp.id
+            ? recomputeUpcomingFromExpenses(
+                u,
+                nextExpenses,
+                nextDebtTxs,
+                prev.settings.lastUsedAccount || 'cash'
+              )
+            : u
         );
       }
       const nextBazarHistory = [
@@ -5991,6 +6690,14 @@ export default function App() {
           if (!analysis.applicableModifiedUpcomingIds.has(u.id)) return u;
           const snap = snapMap.get(u.id);
           if (!snap) return u;
+          if (isUpcomingLinkedFromExisting(snap) || isUpcomingLinkedFromExisting(u)) {
+            return recomputeUpcomingFromExpenses(
+              u.completed ? u : snap,
+              nextExpenses,
+              nextDebtTxs,
+              prev.settings.lastUsedAccount || 'cash'
+            );
+          }
           const hasConvExp =
             !snap.convertedExpenseId || nextExpenseIdSet.has(snap.convertedExpenseId);
           const hasConvDebt =
@@ -6191,16 +6898,32 @@ export default function App() {
         !actualRemovedExpIds.has(e.id) &&
         e.paymentSplit?.some((p) => p.debtTxId && removedTxIds.has(p.debtTxId))
     );
+    const linkedUpcomingIdSet = new Set(
+      [
+        ...friendTxs.map((t) => t.linkedUpcomingId),
+        ...removedExpenses.map((e) => e.linkedUpcomingId),
+      ].filter((v): v is string => Boolean(v))
+    );
     const modifiedUpcoming = cur.upcoming.filter(
-      (u) => u.convertedDebtTxId && removedTxIds.has(u.convertedDebtTxId)
+      (u) =>
+        linkedUpcomingIdSet.has(u.id) ||
+        (u.convertedDebtTxId && removedTxIds.has(u.convertedDebtTxId)) ||
+        (u.convertedExpenseId && actualRemovedExpIds.has(u.convertedExpenseId)) ||
+        Boolean(u.linkedExpenseIds?.some((eid) => actualRemovedExpIds.has(eid))) ||
+        Boolean(u.linkedDebtTxIds?.some((did) => removedTxIds.has(did)))
     );
     const linkedEstimatedIdSet = new Set(
-      friendTxs.map((t) => t.linkedEstimatedId).filter((v): v is string => Boolean(v))
+      [
+        ...friendTxs.map((t) => t.linkedEstimatedId),
+        ...removedExpenses.map((e) => e.linkedEstimatedId),
+      ].filter((v): v is string => Boolean(v))
     );
     const modifiedEstimated = (cur.estimatedExpenses || []).filter(
       (est) =>
         linkedEstimatedIdSet.has(est.id) ||
-        (est.linkedDebtTxIds || []).some((did) => removedTxIds.has(did))
+        (est.linkedExpenseId && actualRemovedExpIds.has(est.linkedExpenseId)) ||
+        Boolean(est.linkedEstimatedIds?.some((eid) => actualRemovedExpIds.has(eid))) ||
+        Boolean(est.linkedDebtTxIds?.some((did) => removedTxIds.has(did)))
     );
     const partyAmount = friendTxs.reduce((s, t) => s + t.amount, 0);
     const isStore = targetFriend.partyType === 'store';
@@ -6232,37 +6955,34 @@ export default function App() {
               }
             : undefined,
       },
-      (filtered) => ({
-        ...filtered,
-        expenses: filtered.expenses.map((e) =>
-          e.paymentSplit?.some((p) => p.debtTxId && removedTxIds.has(p.debtTxId))
-            ? {
-                ...e,
-                paymentSplit: e.paymentSplit.map((p) =>
-                  p.debtTxId && removedTxIds.has(p.debtTxId)
-                    ? { ...p, debtTxId: undefined }
-                    : p
-                ),
-              }
-            : e
-        ),
-        upcoming: filtered.upcoming.map((u) =>
-          u.convertedDebtTxId && removedTxIds.has(u.convertedDebtTxId)
-            ? { ...u, completed: false, convertedDebtTxId: undefined }
-            : u
-        ),
-        estimatedExpenses: (filtered.estimatedExpenses || []).map((est) => {
-          const isMatch =
-            linkedEstimatedIdSet.has(est.id) ||
-            (est.linkedDebtTxIds || []).some((did) => removedTxIds.has(did));
-          if (!isMatch) return est;
-          return recomputeEstimatedFromExpenses(
-            est,
-            filtered.expenses,
-            filtered.debtTransactions
-          );
-        }),
-      })
+      (filtered) => {
+        const { nextEstimated, nextUpcoming } = syncLinkedPlansForIds(
+          filtered.estimatedExpenses || [],
+          filtered.upcoming,
+          filtered.expenses,
+          filtered.debtTransactions,
+          filtered.settings.lastUsedAccount || 'cash',
+          actualRemovedExpIds,
+          removedTxIds
+        );
+        return {
+          ...filtered,
+          expenses: filtered.expenses.map((e) =>
+            e.paymentSplit?.some((p) => p.debtTxId && removedTxIds.has(p.debtTxId))
+              ? {
+                  ...e,
+                  paymentSplit: e.paymentSplit.map((p) =>
+                    p.debtTxId && removedTxIds.has(p.debtTxId)
+                      ? { ...p, debtTxId: undefined }
+                      : p
+                  ),
+                }
+              : e
+          ),
+          upcoming: nextUpcoming,
+          estimatedExpenses: nextEstimated,
+        };
+      }
     );
   };
 
@@ -6303,25 +7023,32 @@ export default function App() {
         const nextDebtTxs = prev.debtTransactions.map((t) =>
           t.id === editId ? updatedTx : t
         );
-        const nextEstimated =
-          updatedTx.linkedEstimatedId ||
-          (prev.estimatedExpenses || []).some((est) =>
-            est.linkedDebtTxIds?.includes(txId)
-          )
-            ? (prev.estimatedExpenses || []).map((est) => {
-                const isMatch =
-                  est.id === updatedTx.linkedEstimatedId ||
-                  Boolean(est.linkedDebtTxIds?.includes(txId));
-                if (!isMatch) return est;
-                return recomputeEstimatedFromExpenses(est, nextExpenses, nextDebtTxs);
-              })
-            : prev.estimatedExpenses || [];
+        const touchedExpIds = new Set<string>();
+        for (const s of oldTx.settlements || []) {
+          if (s.linkedExpenseId) touchedExpIds.add(s.linkedExpenseId);
+        }
+        for (const s of updatedTx.settlements || []) {
+          if (s.linkedExpenseId) touchedExpIds.add(s.linkedExpenseId);
+        }
+        for (const e of prev.expenses) {
+          if (e.linkedDebtTxId === txId) touchedExpIds.add(e.id);
+        }
+        const synced = syncLinkedPlansForIds(
+          prev.estimatedExpenses || [],
+          prev.upcoming,
+          nextExpenses,
+          nextDebtTxs,
+          prev.settings.lastUsedAccount || 'cash',
+          touchedExpIds,
+          new Set([txId])
+        );
 
         return {
           ...prev,
           debtTransactions: nextDebtTxs,
           expenses: nextExpenses,
-          estimatedExpenses: nextEstimated,
+          estimatedExpenses: synced.nextEstimated,
+          upcoming: synced.nextUpcoming,
         };
       }
 
@@ -6439,11 +7166,29 @@ export default function App() {
 
         const hasCashPart = partsToCreate.some((p) => p.amount > 0);
         const lastPartAccount = partsToCreate[partsToCreate.length - 1]?.account;
+        const nextDebtTxs = [...keptDebtTxs, ...createdDebtTxs];
+        const touchedExpIds = new Set<string>(replacedExpIds);
+        for (const e of prev.expenses) {
+          if (e.linkedDebtTxId && replacedTxIds.has(e.linkedDebtTxId)) {
+            touchedExpIds.add(e.id);
+          }
+        }
+        const synced = syncLinkedPlansForIds(
+          prev.estimatedExpenses || [],
+          prev.upcoming,
+          nextExpenses,
+          nextDebtTxs,
+          prev.settings.lastUsedAccount || 'cash',
+          touchedExpIds,
+          replacedTxIds
+        );
         return {
           ...prev,
-          debtTransactions: [...keptDebtTxs, ...createdDebtTxs],
+          debtTransactions: nextDebtTxs,
           expenses: nextExpenses,
           incomes: nextIncomes,
+          estimatedExpenses: synced.nextEstimated,
+          upcoming: synced.nextUpcoming,
           settings: {
             ...prev.settings,
             lastUsedAccount:
@@ -6562,11 +7307,29 @@ export default function App() {
         ? prev.debtTransactions.map((t) => (t.id === editId ? savedTx : t))
         : [...prev.debtTransactions, savedTx];
 
+      const touchedExpIds = new Set<string>();
+      if (oldTx?.linkedExpenseId) touchedExpIds.add(oldTx.linkedExpenseId);
+      if (linkedExpenseId) touchedExpIds.add(linkedExpenseId);
+      for (const e of prev.expenses) {
+        if (e.linkedDebtTxId === txId) touchedExpIds.add(e.id);
+      }
+      const synced = syncLinkedPlansForIds(
+        prev.estimatedExpenses || [],
+        prev.upcoming,
+        nextExpenses,
+        nextDebtTxs,
+        prev.settings.lastUsedAccount || 'cash',
+        touchedExpIds,
+        new Set([txId])
+      );
+
       return {
         ...prev,
         debtTransactions: nextDebtTxs,
         expenses: nextExpenses,
         incomes: nextIncomes,
+        estimatedExpenses: synced.nextEstimated,
+        upcoming: synced.nextUpcoming,
         settings: {
           ...prev.settings,
           lastUsedAccount:
@@ -6620,11 +7383,13 @@ export default function App() {
     const linkedDirectExpIds = new Set<string>();
     const linkedDirectIncIds = new Set<string>();
     const linkedEstimatedIds = new Set<string>();
+    const linkedUpcomingIds = new Set<string>();
 
     for (const dt of deletedTxs) {
       if (dt.linkedExpenseId) linkedDirectExpIds.add(dt.linkedExpenseId);
       if (dt.linkedIncomeId) linkedDirectIncIds.add(dt.linkedIncomeId);
       if (dt.linkedEstimatedId) linkedEstimatedIds.add(dt.linkedEstimatedId);
+      if (dt.linkedUpcomingId) linkedUpcomingIds.add(dt.linkedUpcomingId);
       for (const s of dt.settlements || []) {
         if (s.linkedExpenseId) linkedSettlementExpIds.add(s.linkedExpenseId);
       }
@@ -6640,6 +7405,10 @@ export default function App() {
         linkedSettlementExpIds.has(e.id)
     );
     const removedExpIds = new Set(removedExpenses.map((e) => e.id));
+    for (const e of removedExpenses) {
+      if (e.linkedEstimatedId) linkedEstimatedIds.add(e.linkedEstimatedId);
+      if (e.linkedUpcomingId) linkedUpcomingIds.add(e.linkedUpcomingId);
+    }
     const removedIncomes = cur.incomes.filter(
       (i) =>
         linkedDirectIncIds.has(i.id) ||
@@ -6651,11 +7420,18 @@ export default function App() {
         e.paymentSplit?.some((p) => p.debtTxId && deletedTxIds.has(p.debtTxId))
     );
     const modifiedUpcoming = cur.upcoming.filter(
-      (u) => u.convertedDebtTxId && deletedTxIds.has(u.convertedDebtTxId)
+      (u) =>
+        linkedUpcomingIds.has(u.id) ||
+        (u.convertedDebtTxId && deletedTxIds.has(u.convertedDebtTxId)) ||
+        (u.convertedExpenseId && removedExpIds.has(u.convertedExpenseId)) ||
+        Boolean(u.linkedExpenseIds?.some((eid) => removedExpIds.has(eid))) ||
+        Boolean(u.linkedDebtTxIds?.some((did) => deletedTxIds.has(did)))
     );
     const modifiedEstimated = (cur.estimatedExpenses || []).filter(
       (est) =>
         linkedEstimatedIds.has(est.id) ||
+        (est.linkedExpenseId && removedExpIds.has(est.linkedExpenseId)) ||
+        Boolean(est.linkedEstimatedIds?.some((eid) => removedExpIds.has(eid))) ||
         Boolean(est.linkedDebtTxIds?.some((did) => deletedTxIds.has(did)))
     );
     const cleanNote = target.note?.trim();
@@ -6689,37 +7465,34 @@ export default function App() {
               }
             : undefined,
       },
-      (filtered) => ({
-        ...filtered,
-        expenses: filtered.expenses.map((e) =>
-          e.paymentSplit?.some((p) => p.debtTxId && deletedTxIds.has(p.debtTxId))
-            ? {
-                ...e,
-                paymentSplit: e.paymentSplit.map((p) =>
-                  p.debtTxId && deletedTxIds.has(p.debtTxId)
-                    ? { ...p, debtTxId: undefined }
-                    : p
-                ),
-              }
-            : e
-        ),
-        upcoming: filtered.upcoming.map((u) =>
-          u.convertedDebtTxId && deletedTxIds.has(u.convertedDebtTxId)
-            ? { ...u, completed: false, convertedDebtTxId: undefined }
-            : u
-        ),
-        estimatedExpenses: (filtered.estimatedExpenses || []).map((est) => {
-          const isMatch =
-            linkedEstimatedIds.has(est.id) ||
-            Boolean(est.linkedDebtTxIds?.some((did) => deletedTxIds.has(did)));
-          if (!isMatch) return est;
-          return recomputeEstimatedFromExpenses(
-            est,
-            filtered.expenses,
-            filtered.debtTransactions
-          );
-        }),
-      })
+      (filtered) => {
+        const { nextEstimated, nextUpcoming } = syncLinkedPlansForIds(
+          filtered.estimatedExpenses || [],
+          filtered.upcoming,
+          filtered.expenses,
+          filtered.debtTransactions,
+          filtered.settings.lastUsedAccount || 'cash',
+          removedExpIds,
+          deletedTxIds
+        );
+        return {
+          ...filtered,
+          expenses: filtered.expenses.map((e) =>
+            e.paymentSplit?.some((p) => p.debtTxId && deletedTxIds.has(p.debtTxId))
+              ? {
+                  ...e,
+                  paymentSplit: e.paymentSplit.map((p) =>
+                    p.debtTxId && deletedTxIds.has(p.debtTxId)
+                      ? { ...p, debtTxId: undefined }
+                      : p
+                  ),
+                }
+              : e
+          ),
+          upcoming: nextUpcoming,
+          estimatedExpenses: nextEstimated,
+        };
+      }
     );
   };
 
@@ -7381,10 +8154,18 @@ export default function App() {
 
   const handleUndoSettlementBatch = (batchId: string) => {
     updateData((prev) => {
+      const touchedExpIds = new Set<string>(
+        prev.expenses.filter((e) => e.linkedBatchId === batchId).map((e) => e.id)
+      );
+      const touchedDebtIds = new Set<string>();
       let nextExpenses = prev.expenses.filter((e) => e.linkedBatchId !== batchId);
       const nextDebtTxs = prev.debtTransactions.map((tx) => {
         const hasBatch = (tx.settlements || []).some((s) => s.batchId === batchId);
         if (!hasBatch) return tx;
+        touchedDebtIds.add(tx.id);
+        for (const s of tx.settlements || []) {
+          if (s.linkedExpenseId) touchedExpIds.add(s.linkedExpenseId);
+        }
         const removedExpIds = new Set(
           (tx.settlements || [])
             .filter((s) => s.batchId === batchId && s.linkedExpenseId)
@@ -7404,10 +8185,22 @@ export default function App() {
         return updatedTx;
       });
 
+      const synced = syncLinkedPlansForIds(
+        prev.estimatedExpenses || [],
+        prev.upcoming,
+        nextExpenses,
+        nextDebtTxs,
+        prev.settings.lastUsedAccount || 'cash',
+        touchedExpIds,
+        touchedDebtIds
+      );
+
       return {
         ...prev,
         debtTransactions: nextDebtTxs,
         expenses: nextExpenses,
+        estimatedExpenses: synced.nextEstimated,
+        upcoming: synced.nextUpcoming,
       };
     });
     notify(
@@ -7484,12 +8277,37 @@ export default function App() {
         prev.expenses
       );
 
+      const nextDebtTxs = prev.debtTransactions.map((t) =>
+        t.id === debtTxId ? updatedTx : t
+      );
+      const touchedExpIds = new Set<string>();
+      for (const s of tx.settlements || []) {
+        if (s.linkedExpenseId) touchedExpIds.add(s.linkedExpenseId);
+      }
+      for (const s of updatedTx.settlements || []) {
+        if (s.linkedExpenseId) touchedExpIds.add(s.linkedExpenseId);
+      }
+      for (const e of prev.expenses) {
+        if (e.linkedDebtTxId === debtTxId || e.linkedDebtSettlementId === settlementId) {
+          touchedExpIds.add(e.id);
+        }
+      }
+      const synced = syncLinkedPlansForIds(
+        prev.estimatedExpenses || [],
+        prev.upcoming,
+        nextExpenses,
+        nextDebtTxs,
+        prev.settings.lastUsedAccount || 'cash',
+        touchedExpIds,
+        new Set([debtTxId])
+      );
+
       return {
         ...prev,
-        debtTransactions: prev.debtTransactions.map((t) =>
-          t.id === debtTxId ? updatedTx : t
-        ),
+        debtTransactions: nextDebtTxs,
         expenses: nextExpenses,
+        estimatedExpenses: synced.nextEstimated,
+        upcoming: synced.nextUpcoming,
       };
     });
     notify(isEn ? 'Settlement updated' : 'পরিশোধ আপডেট হয়েছে');
@@ -7557,12 +8375,37 @@ export default function App() {
         filteredExpenses
       );
 
+      const nextDebtTxs = prev.debtTransactions.map((t) =>
+        t.id === debtTxId ? updatedTx : t
+      );
+      const touchedExpIds = new Set<string>();
+      for (const s of tx.settlements || []) {
+        if (s.linkedExpenseId) touchedExpIds.add(s.linkedExpenseId);
+      }
+      for (const s of updatedTx.settlements || []) {
+        if (s.linkedExpenseId) touchedExpIds.add(s.linkedExpenseId);
+      }
+      for (const e of prev.expenses) {
+        if (e.linkedDebtTxId === debtTxId || e.linkedDebtSettlementId === settlementId) {
+          touchedExpIds.add(e.id);
+        }
+      }
+      const synced = syncLinkedPlansForIds(
+        prev.estimatedExpenses || [],
+        prev.upcoming,
+        nextExpenses,
+        nextDebtTxs,
+        prev.settings.lastUsedAccount || 'cash',
+        touchedExpIds,
+        new Set([debtTxId])
+      );
+
       return {
         ...prev,
-        debtTransactions: prev.debtTransactions.map((t) =>
-          t.id === debtTxId ? updatedTx : t
-        ),
+        debtTransactions: nextDebtTxs,
         expenses: nextExpenses,
+        estimatedExpenses: synced.nextEstimated,
+        upcoming: synced.nextUpcoming,
       };
     });
     notify(isEn ? 'Settlement undone & balance restored' : 'সেটেল পূর্বাবস্থায় ফেরানো হয়েছে');

@@ -11,7 +11,6 @@ import {
   Link2,
   Pencil,
   Plus,
-  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -34,12 +33,10 @@ import {
   getAccountLabel,
   getCurrentMonthKey,
   getDebtTxExpensePortion,
-  getMonthKeyFromDate,
   getNextMonthKey,
   getPrevMonthKey,
   getTodayISO,
   parseNumericInput,
-  roundMoney,
 } from '../utils/bengali';
 import {
   getTwoLevelCategoryDisplay,
@@ -51,14 +48,13 @@ import { isInDialogCloseCooldown, useDialogBackAndCooldown } from '../utils/dial
 import {
   getEstimatedLinkedDebtIds,
   getEstimatedLinkedExpenseIds,
-  isDebtTxEligibleForEstimatedLink,
   isEstimatedLinkedFromExisting,
-  isExpenseEligibleForEstimatedLink,
 } from '../utils/estimatedLinks';
 import { formatExpensePaymentSplitSummary, resolveDisplayNote } from '../utils/systemNotes';
 import { AccountSelector } from './AccountSelector';
 import { CategoryIcon } from './CategoryIcon';
 import { CategoryPicker } from './CategoryPicker';
+import { LinkExistingExpensesPicker } from './LinkExistingExpensesPicker';
 
 type EstimatedDialogState =
   | { kind: 'none' }
@@ -163,8 +159,6 @@ export const EstimatedUpcomingSection: React.FC<EstimatedUpcomingSectionProps> =
     data.settings.lastUsedAccount || 'cash'
   );
   const [tickDate, setTickDate] = useState(today);
-  const [tickSearchQuery, setTickSearchQuery] = useState('');
-  const [tickIncludeAdjMonths, setTickIncludeAdjMonths] = useState(false);
   const [tickSelectedExpenseIds, setTickSelectedExpenseIds] = useState<string[]>([]);
   const [tickSelectedDebtTxIds, setTickSelectedDebtTxIds] = useState<string[]>([]);
   const [tickError, setTickError] = useState('');
@@ -174,8 +168,6 @@ export const EstimatedUpcomingSection: React.FC<EstimatedUpcomingSectionProps> =
     setTickActualStr('');
     setTickDate(today);
     setTickAccount(data.settings.lastUsedAccount || 'cash');
-    setTickSearchQuery('');
-    setTickIncludeAdjMonths(false);
     setTickSelectedExpenseIds([]);
     setTickSelectedDebtTxIds([]);
     setTickError('');
@@ -490,8 +482,6 @@ export const EstimatedUpcomingSection: React.FC<EstimatedUpcomingSectionProps> =
       setTickAccount(data.settings.lastUsedAccount || 'cash');
       setTickActualStr(String(item.estimatedAmount));
       setTickDate(today);
-      setTickSearchQuery('');
-      setTickIncludeAdjMonths(false);
       setTickSelectedExpenseIds([]);
       setTickSelectedDebtTxIds([]);
       setTickError('');
@@ -508,331 +498,8 @@ export const EstimatedUpcomingSection: React.FC<EstimatedUpcomingSectionProps> =
     }
   };
 
-  const candidateExistingExpenses = useMemo(() => {
-    if (!tickingItem) return [];
-    const targetMonth = tickingItem.monthKey || selectedMonth;
-    const prevM = getPrevMonthKey(targetMonth);
-    const nextM = getNextMonthKey(targetMonth);
-    const allowedMonths = tickIncludeAdjMonths
-      ? new Set([prevM, targetMonth, nextM])
-      : new Set([targetMonth]);
-
-    const itemCatPair = resolveTwoLevelCategory(
-      tickingItem.category,
-      tickingItem.subCategory,
-      data.customCategories,
-      data.customParentCategories
-    );
-    const itemNameTokens = `${tickingItem.name} ${tickingItem.note || ''}`
-      .toLowerCase()
-      .split(/[\s,()·›\-_/]+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length >= 2);
-    const q = tickSearchQuery.trim().toLowerCase();
-
-    const list: Array<{
-      exp: ExpenseEntry;
-      catScore: number;
-      nameScore: number;
-      amountDiff: number;
-      displayTitle: string;
-      catDisplayLabel: string;
-      accountLabel: string;
-    }> = [];
-
-    for (const exp of data.expenses) {
-      if (!isExpenseEligibleForEstimatedLink(exp, tickingItem.id)) continue;
-      const expMonth = getMonthKeyFromDate(exp.date);
-      if (!allowedMonths.has(expMonth)) continue;
-
-      const disp = getTwoLevelCategoryDisplay(
-        exp.category,
-        exp.subCategory,
-        lang,
-        data.customCategories,
-        data.customParentCategories,
-        data.categoryOverrides
-      );
-      const rawNote = resolveDisplayNote(exp, lang, data.customCategories);
-      const cleanNote =
-        rawNote &&
-        !isNoteSameAsCategoryName(
-          rawNote,
-          disp.categoryId,
-          disp.subCategoryId,
-          data.customCategories,
-          data.customParentCategories,
-          data.categoryOverrides
-        )
-          ? rawNote
-          : '';
-      const displayTitle = cleanNote || disp.primaryLabel;
-      const catDisplayLabel = disp.isGeneral
-        ? disp.categoryLabel
-        : `${disp.categoryLabel} › ${disp.subCategoryLabel}`;
-      const accountLabel =
-        exp.paymentSplit && exp.paymentSplit.length > 0
-          ? formatExpensePaymentSplitSummary(exp.paymentSplit, lang)
-          : getAccountLabel(exp.account || 'cash', lang);
-
-      if (q) {
-        const haystack = `${displayTitle} ${catDisplayLabel} ${accountLabel} ${exp.date} ${exp.amount}`.toLowerCase();
-        if (!haystack.includes(q)) continue;
-      }
-
-      const expCatPair = resolveTwoLevelCategory(
-        exp.category,
-        exp.subCategory,
-        data.customCategories,
-        data.customParentCategories
-      );
-      const catScore =
-        expCatPair.category === itemCatPair.category
-          ? expCatPair.subCategory === itemCatPair.subCategory
-            ? 2
-            : 1
-          : 0;
-
-      const targetText = `${displayTitle} ${disp.primaryLabel} ${catDisplayLabel}`.toLowerCase();
-      let nameScore = 0;
-      const itemFullLower = tickingItem.name.trim().toLowerCase();
-      if (itemFullLower && targetText.includes(itemFullLower)) {
-        nameScore += 5;
-      }
-      for (const tok of itemNameTokens) {
-        if (targetText.includes(tok)) nameScore += 1;
-      }
-
-      const amountDiff = Math.abs(exp.amount - tickingItem.estimatedAmount);
-      list.push({
-        exp,
-        catScore,
-        nameScore,
-        amountDiff,
-        displayTitle,
-        catDisplayLabel,
-        accountLabel,
-      });
-    }
-
-    list.sort(
-      (a, b) =>
-        b.catScore - a.catScore ||
-        b.nameScore - a.nameScore ||
-        a.amountDiff - b.amountDiff ||
-        b.exp.date.localeCompare(a.exp.date) ||
-        b.exp.createdAt - a.exp.createdAt
-    );
-
-    return list;
-  }, [
-    tickingItem,
-    selectedMonth,
-    tickIncludeAdjMonths,
-    data.expenses,
-    data.customCategories,
-    data.customParentCategories,
-    data.categoryOverrides,
-    lang,
-    tickSearchQuery,
-  ]);
-
-  const candidateExistingDebtTxs = useMemo(() => {
-    if (!tickingItem) return [];
-    const targetMonth = tickingItem.monthKey || selectedMonth;
-    const prevM = getPrevMonthKey(targetMonth);
-    const nextM = getNextMonthKey(targetMonth);
-    const allowedMonths = tickIncludeAdjMonths
-      ? new Set([prevM, targetMonth, nextM])
-      : new Set([targetMonth]);
-
-    const existingExpIds = new Set(data.expenses.map((e) => e.id));
-    const itemCatPair = resolveTwoLevelCategory(
-      tickingItem.category,
-      tickingItem.subCategory,
-      data.customCategories,
-      data.customParentCategories
-    );
-    const itemNameTokens = `${tickingItem.name} ${tickingItem.note || ''}`
-      .toLowerCase()
-      .split(/[\s,()·›\-_/]+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length >= 2);
-    const q = tickSearchQuery.trim().toLowerCase();
-
-    const list: Array<{
-      tx: DebtTransaction;
-      catScore: number;
-      nameScore: number;
-      amountDiff: number;
-      displayTitle: string;
-      catDisplayLabel: string;
-      partyName: string;
-      creditKind: 'person_loan' | 'store_credit';
-      badgeLabel: string;
-      statusLabel: string;
-      expenseAmount: number;
-    }> = [];
-
-    for (const tx of data.debtTransactions) {
-      if (
-        !isDebtTxEligibleForEstimatedLink(
-          tx,
-          existingExpIds,
-          data.estimatedExpenses || [],
-          tickingItem.id
-        )
-      ) {
-        continue;
-      }
-      const txMonth = getMonthKeyFromDate(tx.date);
-      if (!allowedMonths.has(txMonth)) continue;
-
-      const info = getCreditExpensePendingInfo(tx, friendMap);
-      const expenseAmount = getDebtTxExpensePortion(tx);
-      const partyName =
-        friendMap.get(tx.friendId)?.name ||
-        (info.creditKind === 'store_credit'
-          ? isEn
-            ? 'Store'
-            : 'দোকান'
-          : isEn
-            ? 'Lender'
-            : 'ঋণদাতা');
-      const disp = getTwoLevelCategoryDisplay(
-        tx.expenseCategory || 'others',
-        tx.expenseSubCategory,
-        lang,
-        data.customCategories,
-        data.customParentCategories,
-        data.categoryOverrides
-      );
-      const rawNote = tx.note?.trim() || '';
-      const displayTitle = rawNote || disp.primaryLabel;
-      const catDisplayLabel = disp.isGeneral
-        ? disp.categoryLabel
-        : `${disp.categoryLabel} › ${disp.subCategoryLabel}`;
-      const badgeLabel =
-        info.creditKind === 'store_credit'
-          ? isEn
-            ? 'On credit'
-            : 'বাকিতে'
-          : isEn
-            ? 'On loan'
-            : 'ঋণে';
-      const statusLabel =
-        info.status === 'repaid'
-          ? isEn
-            ? 'Fully repaid'
-            : 'সম্পূর্ণ পরিশোধিত'
-          : info.status === 'partial'
-            ? isEn
-              ? `Partly paid ${formatTaka(info.paidExpenseAmount, { lang })}`
-              : `আংশিক পরিশোধ ${formatTaka(info.paidExpenseAmount, { lang })}`
-            : isEn
-              ? 'Unpaid'
-              : 'বাকি';
-
-      if (q) {
-        const haystack =
-          `${displayTitle} ${catDisplayLabel} ${partyName} ${badgeLabel} ${statusLabel} ${tx.date} ${expenseAmount}`.toLowerCase();
-        if (!haystack.includes(q)) continue;
-      }
-
-      const txCatPair = resolveTwoLevelCategory(
-        tx.expenseCategory || 'others',
-        tx.expenseSubCategory,
-        data.customCategories,
-        data.customParentCategories
-      );
-      const catScore =
-        txCatPair.category === itemCatPair.category
-          ? txCatPair.subCategory === itemCatPair.subCategory
-            ? 2
-            : 1
-          : 0;
-
-      const targetText = `${displayTitle} ${disp.primaryLabel} ${catDisplayLabel} ${partyName}`.toLowerCase();
-      let nameScore = 0;
-      const itemFullLower = tickingItem.name.trim().toLowerCase();
-      if (itemFullLower && targetText.includes(itemFullLower)) {
-        nameScore += 5;
-      }
-      for (const tok of itemNameTokens) {
-        if (targetText.includes(tok)) nameScore += 1;
-      }
-
-      const amountDiff = Math.abs(expenseAmount - tickingItem.estimatedAmount);
-      list.push({
-        tx,
-        catScore,
-        nameScore,
-        amountDiff,
-        displayTitle,
-        catDisplayLabel,
-        partyName,
-        creditKind: info.creditKind,
-        badgeLabel,
-        statusLabel,
-        expenseAmount,
-      });
-    }
-
-    list.sort(
-      (a, b) =>
-        b.catScore - a.catScore ||
-        b.nameScore - a.nameScore ||
-        a.amountDiff - b.amountDiff ||
-        b.tx.date.localeCompare(a.tx.date) ||
-        b.tx.createdAt - a.tx.createdAt
-    );
-
-    return list;
-  }, [
-    tickingItem,
-    selectedMonth,
-    tickIncludeAdjMonths,
-    data.expenses,
-    data.debtTransactions,
-    data.estimatedExpenses,
-    data.customCategories,
-    data.customParentCategories,
-    data.categoryOverrides,
-    friendMap,
-    lang,
-    isEn,
-    tickSearchQuery,
-  ]);
-
   const selectedExistingCount =
     tickSelectedExpenseIds.length + tickSelectedDebtTxIds.length;
-
-  const selectedExpensesTotal = useMemo(() => {
-    if (tickSelectedExpenseIds.length === 0 && tickSelectedDebtTxIds.length === 0) return 0;
-    const expIdSet = new Set(tickSelectedExpenseIds);
-    const debtIdSet = new Set(tickSelectedDebtTxIds);
-    const expSum = data.expenses
-      .filter((e) => expIdSet.has(e.id))
-      .reduce((sum, e) => sum + e.amount, 0);
-    const debtSum = data.debtTransactions
-      .filter((tx) => debtIdSet.has(tx.id))
-      .reduce((sum, tx) => sum + getDebtTxExpensePortion(tx), 0);
-    return roundMoney(expSum + debtSum);
-  }, [tickSelectedExpenseIds, tickSelectedDebtTxIds, data.expenses, data.debtTransactions]);
-
-  const toggleSelectExistingExpense = (expId: string) => {
-    setTickError('');
-    setTickSelectedExpenseIds((prev) =>
-      prev.includes(expId) ? prev.filter((id) => id !== expId) : [...prev, expId]
-    );
-  };
-
-  const toggleSelectExistingDebtTx = (txId: string) => {
-    setTickError('');
-    setTickSelectedDebtTxIds((prev) =>
-      prev.includes(txId) ? prev.filter((id) => id !== txId) : [...prev, txId]
-    );
-  };
 
   const parsedTickActual =
     tickActualStr.trim() === '' ? 0 : parseNumericInput(tickActualStr);
@@ -1651,201 +1318,27 @@ export const EstimatedUpcomingSection: React.FC<EstimatedUpcomingSectionProps> =
                   )}
                 </>
               ) : (
-                <div className="space-y-2.5">
-                  {/* Search input */}
-                  <div className="relative">
-                    <Search className="w-4 h-4 text-[#7A8190] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={tickSearchQuery}
-                      onChange={(e) => setTickSearchQuery(e.target.value)}
-                      placeholder={
-                        isEn
-                          ? 'Search recorded expenses...'
-                          : 'রেকর্ড করা খরচ খুঁজুন...'
-                      }
-                      className="w-full min-h-[42px] pl-9 pr-8 rounded-[12px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-xs sm:text-sm text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
-                    />
-                    {tickSearchQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setTickSearchQuery('')}
-                        aria-label={isEn ? 'Clear search' : 'খোঁজা মুছুন'}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#7A8190] hover:text-[#1F2430] dark:hover:text-white"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Toggle to include prev/next month */}
-                  <label className="flex items-center gap-2 text-xs text-[#7A8190] dark:text-slate-300 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={tickIncludeAdjMonths}
-                      onChange={(e) => setTickIncludeAdjMonths(e.target.checked)}
-                      className="w-4 h-4 rounded border-[#ECECF1] dark:border-[#2A2536] accent-[#E2136E]"
-                    />
-                    <span>
-                      {isEn
-                        ? 'Also show previous & next month expenses'
-                        : 'আগের ও পরের মাসের খরচও দেখান'}
-                    </span>
-                  </label>
-
-                  {/* Live selected sum + diff badge */}
-                  <div className="rounded-[12px] bg-[#FFF4F9] dark:bg-[#2A1828] border border-[#E2136E]/20 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
-                    <div>
-                      <span className="text-[#7A8190] dark:text-slate-300">
-                        {isEn
-                          ? `Selected (${selectedExistingCount}): `
-                          : `নির্বাচিত (${formatDigits(selectedExistingCount, lang)}টি): `}
-                      </span>
-                      <strong className="text-sm text-[#1F2430] dark:text-[#F1EEF5]">
-                        {formatTaka(selectedExpensesTotal, { lang })}
-                      </strong>
-                    </div>
-                    {selectedExistingCount > 0 &&
-                      renderDiffBadge(
-                        Math.round(
-                          (tickingItem.estimatedAmount - selectedExpensesTotal) * 100
-                        ) / 100,
-                        true
-                      )}
-                  </div>
-
-                  {/* Candidate expenses & loan/credit expenses list */}
-                  <div className="max-h-[260px] overflow-y-auto space-y-2.5 pr-0.5">
-                    {candidateExistingExpenses.length === 0 &&
-                    candidateExistingDebtTxs.length === 0 ? (
-                      <div className="py-6 px-3 text-center rounded-[14px] bg-[#F6F6F8] dark:bg-[#121018] border border-dashed border-[#ECECF1] dark:border-[#2A2536]">
-                        <p className="text-xs font-semibold text-[#1F2430] dark:text-[#F1EEF5]">
-                          {isEn
-                            ? 'No matching unlinked expenses found'
-                            : 'যুক্ত করার মতো কোনো খরচ পাওয়া যায়নি'}
-                        </p>
-                        {!tickIncludeAdjMonths && (
-                          <p className="text-[11px] text-[#7A8190] dark:text-slate-400 mt-1">
-                            {isEn
-                              ? 'Try enabling previous & next month above.'
-                              : 'উপরের আগের ও পরের মাসের অপশনটি চালু করে দেখুন।'}
-                          </p>
-                        )}
-                      </div>
-                    ) : (
-                      <>
-                        {candidateExistingExpenses.length > 0 && (
-                          <div className="space-y-1.5">
-                            {candidateExistingDebtTxs.length > 0 && (
-                              <p className="text-[11px] font-bold text-[#7A8190] dark:text-slate-400 px-0.5">
-                                {isEn ? 'Recorded expenses' : 'রেকর্ড করা খরচ'}
-                              </p>
-                            )}
-                            {candidateExistingExpenses.map((row) => {
-                              const checked = tickSelectedExpenseIds.includes(row.exp.id);
-                              return (
-                                <button
-                                  key={row.exp.id}
-                                  type="button"
-                                  onClick={() => toggleSelectExistingExpense(row.exp.id)}
-                                  className={`w-full text-left rounded-[12px] border p-2.5 flex items-start gap-2.5 transition-colors ${
-                                    checked
-                                      ? 'border-[#E2136E] bg-[#FDE7F1]/55 dark:bg-[#FF4D94]/15'
-                                      : 'border-[#ECECF1] dark:border-[#2A2536] bg-[#F6F6F8] dark:bg-[#121018] hover:border-[#E2136E]/40'
-                                  }`}
-                                >
-                                  <span
-                                    className={`mt-0.5 w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 transition-colors ${
-                                      checked
-                                        ? 'bg-[#E2136E] border-[#E2136E] text-white'
-                                        : 'border-[#7A8190]/50 bg-white dark:bg-[#1C1923]'
-                                    }`}
-                                  >
-                                    {checked && <Check className="w-3.5 h-3.5" />}
-                                  </span>
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-start justify-between gap-2">
-                                      <p className="text-xs sm:text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5] truncate">
-                                        {row.displayTitle}
-                                      </p>
-                                      <span className="text-xs sm:text-sm font-bold text-[#1F2430] dark:text-[#F1EEF5] tabular-nums shrink-0">
-                                        {formatTaka(row.exp.amount, { lang })}
-                                      </span>
-                                    </div>
-                                    <p className="text-[11px] text-[#7A8190] dark:text-slate-400 truncate mt-0.5">
-                                      {row.catDisplayLabel} ·{' '}
-                                      {formatBengaliDate(row.exp.date, true, lang)} ·{' '}
-                                      {row.accountLabel}
-                                    </p>
-                                  </div>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {candidateExistingDebtTxs.length > 0 && (
-                          <div className="space-y-1.5">
-                            <p className="text-[11px] font-bold text-[#7A8190] dark:text-slate-400 px-0.5 pt-0.5">
-                              {isEn ? 'Loan / credit expenses' : 'ঋণ ও বাকির খরচ'}
-                            </p>
-                            {candidateExistingDebtTxs.map((row) => {
-                              const checked = tickSelectedDebtTxIds.includes(row.tx.id);
-                              return (
-                                <button
-                                  key={row.tx.id}
-                                  type="button"
-                                  onClick={() => toggleSelectExistingDebtTx(row.tx.id)}
-                                  className={`w-full text-left rounded-[12px] border p-2.5 flex items-start gap-2.5 transition-colors ${
-                                    checked
-                                      ? 'border-[#E2136E] bg-[#FDE7F1]/55 dark:bg-[#FF4D94]/15'
-                                      : 'border-[#ECECF1] dark:border-[#2A2536] bg-[#F6F6F8] dark:bg-[#121018] hover:border-[#E2136E]/40'
-                                  }`}
-                                >
-                                  <span
-                                    className={`mt-0.5 w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 transition-colors ${
-                                      checked
-                                        ? 'bg-[#E2136E] border-[#E2136E] text-white'
-                                        : 'border-[#7A8190]/50 bg-white dark:bg-[#1C1923]'
-                                    }`}
-                                  >
-                                    {checked && <Check className="w-3.5 h-3.5" />}
-                                  </span>
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-start justify-between gap-2">
-                                      <div className="min-w-0 flex flex-wrap items-center gap-1.5">
-                                        <p className="text-xs sm:text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5] truncate">
-                                          {row.displayTitle}
-                                        </p>
-                                        <span
-                                          className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
-                                            row.creditKind === 'store_credit'
-                                              ? 'bg-[#F5A524]/15 text-[#B45309] dark:text-amber-300'
-                                              : 'bg-[#7C5CFC]/15 text-[#6D28D9] dark:text-[#C4B5FD]'
-                                          }`}
-                                        >
-                                          {row.badgeLabel}
-                                        </span>
-                                      </div>
-                                      <span className="text-xs sm:text-sm font-bold text-[#1F2430] dark:text-[#F1EEF5] tabular-nums shrink-0">
-                                        {formatTaka(row.expenseAmount, { lang })}
-                                      </span>
-                                    </div>
-                                    <p className="text-[11px] text-[#7A8190] dark:text-slate-400 truncate mt-0.5">
-                                      {row.partyName} · {row.catDisplayLabel} ·{' '}
-                                      {formatBengaliDate(row.tx.date, true, lang)} ·{' '}
-                                      {row.statusLabel}
-                                    </p>
-                                  </div>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </div>
+                <LinkExistingExpensesPicker
+                  data={data}
+                  targetKind="estimated"
+                  targetId={tickingItem.id}
+                  targetName={tickingItem.name}
+                  targetNote={tickingItem.note}
+                  targetCategory={tickingItem.category}
+                  targetSubCategory={tickingItem.subCategory}
+                  targetAmount={tickingItem.estimatedAmount}
+                  targetMonthKey={tickingItem.monthKey || selectedMonth}
+                  selectedExpenseIds={tickSelectedExpenseIds}
+                  selectedDebtTxIds={tickSelectedDebtTxIds}
+                  onChangeSelectedExpenseIds={(ids) => {
+                    setTickError('');
+                    setTickSelectedExpenseIds(ids);
+                  }}
+                  onChangeSelectedDebtTxIds={(ids) => {
+                    setTickError('');
+                    setTickSelectedDebtTxIds(ids);
+                  }}
+                />
               )}
 
               {tickError && (

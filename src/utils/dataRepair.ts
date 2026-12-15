@@ -6,14 +6,19 @@ import {
   Friend,
   HisabData,
   Language,
+  UpcomingItem,
 } from '../types';
 import { normalizeCategoryId, resolveTwoLevelCategory } from './categories';
 import { getCreditKind, getCreditRemaining, roundMoney } from './creditRecords';
 import {
   getEstimatedLinkedExpenseIds,
+  getUpcomingLinkedExpenseIds,
   isEstimatedLinkedFromExisting,
+  isUpcomingLinkedFromExisting,
   recomputeEstimatedFromExpenses,
+  recomputeUpcomingFromExpenses,
   resetEstimatedToPending,
+  resetUpcomingToPending,
 } from './estimatedLinks';
 
 export interface DataRepairStats {
@@ -748,7 +753,7 @@ export function repairDuplicateData(raw: HisabData): DataRepairResult {
   }));
 
   // -------------------------------------------------------------------------
-  // 6. Reconcile EstimatedExpenseItem <-> ExpenseEntry & DebtTransaction links
+  // 6. Reconcile EstimatedExpenseItem & UpcomingItem <-> ExpenseEntry & DebtTransaction links
   // -------------------------------------------------------------------------
   let estimatedExpenses: EstimatedExpenseItem[] = (raw.estimatedExpenses || []).map((est) => ({
     ...est,
@@ -758,25 +763,52 @@ export function repairDuplicateData(raw: HisabData): DataRepairResult {
   const estById = new Map<string, EstimatedExpenseItem>();
   for (const est of estimatedExpenses) estById.set(est.id, est);
 
-  // Clear dangling linkedEstimatedId on expenses pointing to deleted or pending estimated items
+  let upcoming: UpcomingItem[] = (raw.upcoming || []).map((up) => ({
+    ...up,
+    ...(up.linkedExpenseIds ? { linkedExpenseIds: [...up.linkedExpenseIds] } : {}),
+    ...(up.linkedDebtTxIds ? { linkedDebtTxIds: [...up.linkedDebtTxIds] } : {}),
+  }));
+  const upById = new Map<string, UpcomingItem>();
+  for (const up of upcoming) upById.set(up.id, up);
+
+  // Clear dangling linkedEstimatedId / linkedUpcomingId on expenses pointing to deleted or pending items
   expenses = expenses.map((e) => {
-    if (!e.linkedEstimatedId) return e;
-    const est = estById.get(e.linkedEstimatedId);
-    if (!est || !est.completed) {
-      stats.syncedSettlements++;
-      return { ...e, linkedEstimatedId: undefined };
+    let next = e;
+    if (e.linkedEstimatedId) {
+      const est = estById.get(e.linkedEstimatedId);
+      if (!est || !est.completed) {
+        stats.syncedSettlements++;
+        next = { ...next, linkedEstimatedId: undefined };
+      }
     }
-    return e;
+    if (next.linkedUpcomingId) {
+      const up = upById.get(next.linkedUpcomingId);
+      if (!up || !up.completed) {
+        stats.syncedSettlements++;
+        next = { ...next, linkedUpcomingId: undefined };
+      }
+    }
+    return next;
   });
 
-  // Clear dangling linkedEstimatedId on debtTransactions pointing to deleted or pending estimated items
+  // Clear dangling linkedEstimatedId / linkedUpcomingId on debtTransactions pointing to deleted or pending items
   for (let i = 0; i < debtTransactions.length; i++) {
-    const dt = debtTransactions[i];
-    if (!dt.linkedEstimatedId) continue;
-    const est = estById.get(dt.linkedEstimatedId);
-    if (!est || !est.completed) {
-      stats.syncedSettlements++;
-      debtTransactions[i] = { ...dt, linkedEstimatedId: undefined };
+    let dt = debtTransactions[i];
+    if (dt.linkedEstimatedId) {
+      const est = estById.get(dt.linkedEstimatedId);
+      if (!est || !est.completed) {
+        stats.syncedSettlements++;
+        dt = { ...dt, linkedEstimatedId: undefined };
+        debtTransactions[i] = dt;
+      }
+    }
+    if (dt.linkedUpcomingId) {
+      const up = upById.get(dt.linkedUpcomingId);
+      if (!up || !up.completed) {
+        stats.syncedSettlements++;
+        dt = { ...dt, linkedUpcomingId: undefined };
+        debtTransactions[i] = dt;
+      }
     }
   }
 
@@ -809,10 +841,55 @@ export function repairDuplicateData(raw: HisabData): DataRepairResult {
     return est;
   });
 
+  // Sync completed Fixed Bills (UpcomingItem) that were linked to existing expenses or loan/credit debt records
+  const repairFallbackAccount = raw.settings?.lastUsedAccount || 'cash';
+  upcoming = upcoming.map((up) => {
+    if (!up.completed) return up;
+    if (isUpcomingLinkedFromExisting(up)) {
+      const nextUp = recomputeUpcomingFromExpenses(
+        up,
+        expenses,
+        debtTransactions,
+        repairFallbackAccount
+      );
+      if (
+        nextUp.completed !== up.completed ||
+        nextUp.paidAmount !== up.paidAmount ||
+        (nextUp.linkedExpenseIds?.length || 0) !== (up.linkedExpenseIds?.length || 0) ||
+        (nextUp.linkedDebtTxIds?.length || 0) !== (up.linkedDebtTxIds?.length || 0)
+      ) {
+        stats.syncedSettlements++;
+      }
+      return nextUp;
+    }
+    const linkedIds = getUpcomingLinkedExpenseIds(up);
+    const hasLinked = expenses.some(
+      (e) =>
+        e.account !== 'loan' &&
+        (e.account as string) !== 'credit' &&
+        (e.linkedUpcomingId === up.id || linkedIds.includes(e.id))
+    );
+    const hasConvDebt =
+      Boolean(up.convertedDebtTxId) &&
+      debtTransactions.some((t) => t.id === up.convertedDebtTxId);
+    if (
+      !hasLinked &&
+      !hasConvDebt &&
+      (up.convertedExpenseId ||
+        up.convertedDebtTxId ||
+        (up.linkedExpenseIds?.length || 0) > 0)
+    ) {
+      stats.syncedSettlements++;
+      return resetUpcomingToPending(up);
+    }
+    return up;
+  });
+
   const repairedData: HisabData = {
     ...raw,
     friends,
     expenses,
+    upcoming,
     estimatedExpenses,
     loans,
     loanRepayments,

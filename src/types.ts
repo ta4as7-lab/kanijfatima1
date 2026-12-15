@@ -297,6 +297,9 @@ export interface UpcomingItem {
   nextRecurringItemId?: string;
   convertedExpenseId?: string;
   convertedDebtTxId?: string;
+  linkedExpenseIds?: string[];
+  linkedDebtTxIds?: string[];
+  completionMode?: 'created' | 'linked';
   createdAt: number;
 }
 
@@ -395,6 +398,7 @@ export interface DebtTransaction {
   linkedExpenseId?: string;
   linkedIncomeId?: string;
   linkedEstimatedId?: string;
+  linkedUpcomingId?: string;
   splitGroupId?: string;
   // Unified credit record (person_loan or store_credit)
   isLoanExpense?: boolean;

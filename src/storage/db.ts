@@ -992,14 +992,38 @@ function normalizeLoadedData(
         }))
       : [],
     upcoming: Array.isArray(raw.upcoming)
-      ? raw.upcoming.map((u) => ({
-          ...u,
-          note: typeof u.note === 'string' ? u.note : '',
-          category: typeof u.category === 'string' && u.category.trim() ? u.category.trim() : 'others',
-          subCategory:
-            typeof u.subCategory === 'string' && u.subCategory.trim() ? u.subCategory.trim() : undefined,
-          paidAccount: u.paidAccount && isValidExpenseAccount(u.paidAccount) ? u.paidAccount : undefined,
-        }))
+      ? raw.upcoming.map((u) => {
+          const completed = Boolean(u.completed);
+          const linkedExpenseIds =
+            completed && Array.isArray(u.linkedExpenseIds)
+              ? u.linkedExpenseIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+              : undefined;
+          const linkedDebtTxIds =
+            completed && Array.isArray(u.linkedDebtTxIds)
+              ? u.linkedDebtTxIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+              : undefined;
+          return {
+            ...u,
+            note: typeof u.note === 'string' ? u.note : '',
+            category: typeof u.category === 'string' && u.category.trim() ? u.category.trim() : 'others',
+            subCategory:
+              typeof u.subCategory === 'string' && u.subCategory.trim() ? u.subCategory.trim() : undefined,
+            paidAccount: u.paidAccount && isValidExpenseAccount(u.paidAccount) ? u.paidAccount : undefined,
+            linkedExpenseIds:
+              linkedExpenseIds && linkedExpenseIds.length > 0 ? linkedExpenseIds : undefined,
+            linkedDebtTxIds:
+              linkedDebtTxIds && linkedDebtTxIds.length > 0 ? linkedDebtTxIds : undefined,
+            completionMode: !completed
+              ? undefined
+              : u.completionMode === 'linked' ||
+                  (linkedExpenseIds && linkedExpenseIds.length > 1) ||
+                  (linkedDebtTxIds && linkedDebtTxIds.length > 0)
+                ? 'linked'
+                : u.completionMode === 'created'
+                  ? 'created'
+                  : undefined,
+          };
+        })
       : [],
     estimatedExpenses: Array.isArray(raw.estimatedExpenses)
       ? (raw.estimatedExpenses as EstimatedExpenseItem[]).map((item) => {
@@ -1104,6 +1128,10 @@ function normalizeLoadedData(
             linkedEstimatedId:
               typeof t.linkedEstimatedId === 'string' && t.linkedEstimatedId
                 ? t.linkedEstimatedId
+                : undefined,
+            linkedUpcomingId:
+              typeof t.linkedUpcomingId === 'string' && t.linkedUpcomingId
+                ? t.linkedUpcomingId
                 : undefined,
             splitGroupId:
               typeof t.splitGroupId === 'string' && t.splitGroupId
