@@ -1,0 +1,462 @@
+/// <reference types="node" />
+import 'dotenv/config';
+import express, { type Request, type Response } from 'express';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import puppeteer, { type Browser } from 'puppeteer-core';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PORT = Number(process.env.PORT) || 3000;
+const DIST_DIR = path.join(__dirname, 'dist');
+
+interface ServerPdfHelperModule {
+  validateCompactReportPayload: (obj: unknown) => boolean;
+  buildReportDocumentFromPayload: (payload: unknown) => {
+    hasData: boolean;
+    title: string;
+    periodLabel: string;
+    documentTitle: string;
+    filenameBase: string;
+    bodyHtml: string;
+    lang: 'bn' | 'en';
+  };
+  buildStandaloneReportPdfHtml: (opts: {
+    documentTitle: string;
+    bodyHtml: string;
+    lang: 'bn' | 'en';
+    fontFaceCss: string;
+  }) => string;
+  sanitizePdfDownloadFilename: (filenameBase: string) => string;
+}
+
+let cachedHelperPromise: Promise<ServerPdfHelperModule> | null = null;
+async function getPdfHelper(): Promise<ServerPdfHelperModule> {
+  if (!cachedHelperPromise) {
+    cachedHelperPromise = (async () => {
+      const builtPath = path.join(DIST_DIR, 'server-pdf-helper.mjs');
+      if (fs.existsSync(builtPath)) {
+        return (await import(pathToFileURL(builtPath).href)) as ServerPdfHelperModule;
+      }
+      const tsPath = path.join(__dirname, 'src', 'utils', 'serverPdfHelper.ts');
+      try {
+        return (await import(pathToFileURL(tsPath).href)) as ServerPdfHelperModule;
+      } catch {
+        // Fallback: bundle on the fly if running under plain Node without dist/
+        const esbuild = await import('esbuild');
+        await esbuild.build({
+          entryPoints: [tsPath],
+          bundle: true,
+          platform: 'node',
+          format: 'esm',
+          outfile: builtPath,
+        });
+        return (await import(pathToFileURL(builtPath).href)) as ServerPdfHelperModule;
+      }
+    })();
+  }
+  return cachedHelperPromise;
+}
+
+function escapeHtml(raw: string): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+let cachedFontFaceCss: string | null = null;
+function getEmbeddedNotoBengaliFontCss(): string {
+  if (cachedFontFaceCss !== null) return cachedFontFaceCss;
+
+  const rules: string[] = [];
+
+  const regularTtfPaths = [
+    path.join(__dirname, 'public', 'fonts', 'NotoSansBengali-Regular.ttf'),
+    '/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf',
+  ];
+  const boldTtfPaths = [
+    path.join(__dirname, 'public', 'fonts', 'NotoSansBengali-Bold.ttf'),
+    '/usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf',
+  ];
+
+  const loadFirstExisting = (candidates: string[]): Buffer | null => {
+    for (const p of candidates) {
+      if (fs.existsSync(p)) {
+        try {
+          return fs.readFileSync(p);
+        } catch {
+          // continue
+        }
+      }
+    }
+    return null;
+  };
+
+  const regTtf = loadFirstExisting(regularTtfPaths);
+  const boldTtf = loadFirstExisting(boldTtfPaths);
+
+  if (regTtf) {
+    const b64 = regTtf.toString('base64');
+    rules.push(`@font-face {
+  font-family: "Noto Sans Bengali";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("data:font/ttf;base64,${b64}") format("truetype");
+}`);
+    rules.push(`@font-face {
+  font-family: "Noto Sans Bengali";
+  font-style: normal;
+  font-weight: 500;
+  font-display: block;
+  src: url("data:font/ttf;base64,${b64}") format("truetype");
+}`);
+  }
+
+  if (boldTtf) {
+    const b64 = boldTtf.toString('base64');
+    rules.push(`@font-face {
+  font-family: "Noto Sans Bengali";
+  font-style: normal;
+  font-weight: 600;
+  font-display: block;
+  src: url("data:font/ttf;base64,${b64}") format("truetype");
+}`);
+    rules.push(`@font-face {
+  font-family: "Noto Sans Bengali";
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url("data:font/ttf;base64,${b64}") format("truetype");
+}`);
+  }
+
+  // Also append bundled local WOFF2 subsets from public/fonts if TTFs were unavailable
+  if (!regTtf || !boldTtf) {
+    const woff2Specs = [
+      { file: 'noto-sans-bengali-bengali-400.woff2', weight: 400 },
+      { file: 'noto-sans-bengali-latin-400.woff2', weight: 400 },
+      { file: 'noto-sans-bengali-bengali-500.woff2', weight: 500 },
+      { file: 'noto-sans-bengali-latin-500.woff2', weight: 500 },
+      { file: 'noto-sans-bengali-bengali-600.woff2', weight: 600 },
+      { file: 'noto-sans-bengali-latin-600.woff2', weight: 600 },
+      { file: 'noto-sans-bengali-bengali-700.woff2', weight: 700 },
+      { file: 'noto-sans-bengali-latin-700.woff2', weight: 700 },
+    ];
+    for (const spec of woff2Specs) {
+      const p = path.join(__dirname, 'public', 'fonts', spec.file);
+      if (fs.existsSync(p)) {
+        try {
+          const b64 = fs.readFileSync(p).toString('base64');
+          rules.push(`@font-face {
+  font-family: "Noto Sans Bengali";
+  font-style: normal;
+  font-weight: ${spec.weight};
+  font-display: block;
+  src: url("data:font/woff2;base64,${b64}") format("woff2");
+}`);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  cachedFontFaceCss = rules.join('\n');
+  return cachedFontFaceCss;
+}
+
+function findChromiumExecutablePath(): string | undefined {
+  const candidates = [
+    process.env.PUPPETEER_EXECUTABLE_PATH,
+    process.env.CHROME_EXECUTABLE_PATH,
+    '/ms-playwright/chrome-headless-shell-linux64/chrome-headless-shell',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+  ].filter((v): v is string => Boolean(v));
+
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      return p;
+    }
+  }
+
+  // Scan /ms-playwright if symlink layout differs
+  const msPlaywrightDir = '/ms-playwright';
+  if (fs.existsSync(msPlaywrightDir)) {
+    try {
+      const entries = fs.readdirSync(msPlaywrightDir);
+      for (const entry of entries) {
+        const sub1 = path.join(msPlaywrightDir, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell');
+        if (fs.existsSync(sub1)) return sub1;
+        const sub2 = path.join(msPlaywrightDir, entry, 'chrome-linux', 'chrome');
+        if (fs.existsSync(sub2)) return sub2;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return undefined;
+}
+
+let sharedBrowser: Browser | null = null;
+let sharedBrowserLaunchPromise: Promise<Browser> | null = null;
+
+async function getChromiumBrowser(): Promise<Browser> {
+  if (sharedBrowser && sharedBrowser.connected) {
+    return sharedBrowser;
+  }
+  if (!sharedBrowserLaunchPromise) {
+    sharedBrowserLaunchPromise = (async () => {
+      const executablePath = findChromiumExecutablePath();
+      if (!executablePath) {
+        throw new Error('Headless Chromium binary not found on server');
+      }
+      const browser = await puppeteer.launch({
+        executablePath,
+        headless: true,
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-gpu',
+          '--no-zygote',
+          '--font-render-hinting=none',
+        ],
+      });
+      browser.on('disconnected', () => {
+        if (sharedBrowser === browser) {
+          sharedBrowser = null;
+        }
+      });
+      sharedBrowser = browser;
+      return browser;
+    })().finally(() => {
+      sharedBrowserLaunchPromise = null;
+    });
+  }
+  return sharedBrowserLaunchPromise;
+}
+
+// Simple concurrency queue (max 2 simultaneous PDF renders) to guard server memory
+let activeRenders = 0;
+const waitQueue: (() => void)[] = [];
+async function acquirePdfSlot(): Promise<void> {
+  if (activeRenders < 2) {
+    activeRenders += 1;
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    waitQueue.push(resolve);
+  });
+  activeRenders += 1;
+}
+function releasePdfSlot(): void {
+  activeRenders = Math.max(0, activeRenders - 1);
+  const next = waitQueue.shift();
+  if (next) next();
+}
+
+function isAllowedCorsOrigin(origin: string | undefined, hostHeader: string | undefined): boolean {
+  if (!origin) return true;
+  if (
+    origin === 'https://localhost' ||
+    origin === 'http://localhost' ||
+    origin === 'capacitor://localhost' ||
+    origin.startsWith('http://localhost:') ||
+    origin.startsWith('http://127.0.0.1:')
+  ) {
+    return true;
+  }
+  if (hostHeader && (origin === `https://${hostHeader}` || origin === `http://${hostHeader}`)) {
+    return true;
+  }
+  if (/^https:\/\/[a-z0-9-]+\.run\.app$/i.test(origin) || /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(origin)) {
+    return true;
+  }
+  return false;
+}
+
+function applyApiCors(req: Request, res: Response): void {
+  const origin = req.headers.origin;
+  if (origin && isAllowedCorsOrigin(origin, req.headers.host)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+  }
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '4mb' }));
+
+  app.options('/api/report-pdf', (req, res) => {
+    applyApiCors(req, res);
+    res.status(204).end();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, chromium: Boolean(findChromiumExecutablePath()) });
+  });
+
+  app.post('/api/report-pdf', async (req, res) => {
+    applyApiCors(req, res);
+
+    let slotAcquired = false;
+    try {
+      const helper = await getPdfHelper();
+      const rawBody = req.body as Record<string, unknown> | undefined;
+      const payload = rawBody && typeof rawBody === 'object' && 'payload' in rawBody ? rawBody.payload : rawBody;
+
+      if (!helper.validateCompactReportPayload(payload)) {
+        res.status(400).json({ error: 'Invalid report payload' });
+        return;
+      }
+
+      const report = helper.buildReportDocumentFromPayload(payload);
+      if (!report.hasData || !report.bodyHtml) {
+        res.status(400).json({ error: 'No matching report data' });
+        return;
+      }
+
+      const fontFaceCss = getEmbeddedNotoBengaliFontCss();
+      const fullHtml = helper.buildStandaloneReportPdfHtml({
+        documentTitle: report.documentTitle,
+        bodyHtml: report.bodyHtml,
+        lang: report.lang,
+        fontFaceCss,
+      });
+
+      const downloadFilename = helper.sanitizePdfDownloadFilename(report.filenameBase);
+
+      const footerText =
+        report.lang === 'en'
+          ? `<span>Amar Hisab &middot; ${escapeHtml(report.periodLabel)}</span><span>Page <span class="pageNumber"></span> / <span class="totalPages"></span></span>`
+          : `<span>আমার হিসাব &middot; ${escapeHtml(report.periodLabel)}</span><span>পৃষ্ঠা <span class="pageNumber"></span> / <span class="totalPages"></span></span>`;
+
+      const footerTemplate = `<div style="width:100%;font-family:'Noto Sans Bengali','Noto Sans',system-ui,sans-serif;font-size:9px;line-height:1.4;color:#475569;padding:0 12mm;display:flex;justify-content:space-between;align-items:center;box-sizing:border-box;">${footerText}</div>`;
+
+      await acquirePdfSlot();
+      slotAcquired = true;
+
+      const browser = await getChromiumBrowser();
+      const page = await browser.newPage();
+
+      try {
+        await page.setViewport({ width: 794, height: 1123, deviceScaleFactor: 1 });
+        await page.setRequestInterception(true);
+        page.on('request', (intercepted) => {
+          const u = intercepted.url();
+          if (u === 'about:blank' || u.startsWith('data:') || u.startsWith('blob:')) {
+            void intercepted.continue();
+          } else {
+            void intercepted.abort();
+          }
+        });
+
+        await page.setContent(fullHtml, {
+          waitUntil: 'domcontentloaded',
+          timeout: 20_000,
+        });
+
+        await page.evaluate(async () => {
+          if ('fonts' in document) {
+            await Promise.race([
+              document.fonts.ready,
+              new Promise((r) => setTimeout(r, 4000)),
+            ]);
+          }
+          await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+        });
+
+        const pdfBytes = await page.pdf({
+          format: 'A4',
+          printBackground: true,
+          preferCSSPageSize: true,
+          margin: { top: '14mm', right: '12mm', bottom: '16mm', left: '12mm' },
+          displayHeaderFooter: true,
+          headerTemplate: '<div></div>',
+          footerTemplate,
+          timeout: 30_000,
+        });
+
+        const pdfBuffer = Buffer.from(pdfBytes);
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${downloadFilename}"`);
+        res.setHeader('Content-Length', String(pdfBuffer.length));
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).send(pdfBuffer);
+      } finally {
+        await page.close().catch(() => {
+          // ignore
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'PDF generation failed';
+      console.error('[/api/report-pdf] error:', msg);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'PDF generation failed' });
+      }
+    } finally {
+      if (slotAcquired) {
+        releasePdfSlot();
+      }
+    }
+  });
+
+  const httpServer = http.createServer(app);
+
+  const isDevMode =
+    process.env.NODE_ENV === 'development' ||
+    (!process.env.NODE_ENV && !fs.existsSync(path.join(DIST_DIR, 'index.html')));
+
+  if (isDevMode) {
+    const { createServer: createViteServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true';
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+        ...(disableHmr ? { hmr: false } : { hmr: { server: httpServer } }),
+      } as any,
+      appType: 'mpa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    app.use(express.static(DIST_DIR, { index: 'index.html' }));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      if (req.path.endsWith('/report.html') || req.path === '/report.html') {
+        res.sendFile(path.join(DIST_DIR, 'report.html'));
+        return;
+      }
+      if (req.path.endsWith('/report-pdf.html') || req.path === '/report-pdf.html') {
+        res.sendFile(path.join(DIST_DIR, 'report-pdf.html'));
+        return;
+      }
+      res.sendFile(path.join(DIST_DIR, 'index.html'));
+    });
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Hisab server listening on http://0.0.0.0:${PORT} (dev=${isDevMode})`);
+  });
+}
+
+void startServer();

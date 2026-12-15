@@ -1,0 +1,17 @@
+{
+  "appId": "com.hisab.finance",
+  "appName": "Amar Hisab",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "includePlugins": [
+    "@capacitor/app",
+    "@capacitor/app-launcher",
+    "@capacitor/browser",
+    "@capacitor/clipboard",
+    "@capacitor/filesystem",
+    "@capacitor/local-notifications",
+    "@capacitor/share"
+  ]
+}

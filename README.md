@@ -1,11 +1,33 @@
-<div align="center">
+# আমার হিসাব (Amar Hisab)
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+দৈনিক আয়-ব্যয়, বাজেট, ঋণ/পাওনা এবং রিপোর্ট ব্যবস্থাপনার জন্য বাংলা ও ইংরেজি মোবাইল অ্যাপ।
 
-  <h1>Built with AI Studio</h2>
+## APK আইকন বদলানোর নিয়ম
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+GitHub Actions ও Capacitor দিয়ে Android APK তৈরি করার সময় অ্যাপের লঞ্চার আইকন (এবং চাইলে স্প্ল্যাশ স্ক্রিন) স্বয়ংক্রিয়ভাবে বদলে যাবে। আপনাকে `android/` ফোল্ডারে হাত দিয়ে কোনো ফাইল বদলাতে হবে না।
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+### ১. আইকন ফাইল আপলোড করুন
+রিপোজিটরির রুট ফোল্ডারে `assets/` নামের ফোল্ডার তৈরি করে নিচের ফাইলগুলো আপলোড করুন:
 
-</div>
+- `assets/icon-only.png` *(আবশ্যক)* — `1024x1024` সাইজের সম্পূর্ণ লোগো (ব্যাকগ্রাউন্ডসহ)।
+- `assets/icon-foreground.png` *(আবশ্যক)* — `1024x1024` সাইজের স্বচ্ছ (transparent) ব্যাকগ্রাউন্ডের লোগো সিম্বল; মূল সিম্বলটি ছবির মাঝের নিরাপদ অংশের (safe area, ~`45%` বা `432x432`-এর মাঝের `288x288`) ভেতরে রাখুন।
+- `assets/icon-monochrome.png` *(ঐচ্ছিক)* — `1024x1024` সাইজের Android 13+ themed icon-এর একরঙা (single-color) লেয়ার।
+- `assets/splash.png` *(ঐচ্ছিক)* — `2732x2732` সাইজের স্প্ল্যাশ স্ক্রিন ছবি (লোগো মাঝখানে রেখে)।
+- `assets/icon-background-color.txt` *(ঐচ্ছিক)* — Adaptive আইকনের ব্যাকগ্রাউন্ড হেক্স রঙ (যেমন `#FFF8EB`)। ফাইলটি না দিলে ডিফল্টভাবে `#E2136E` ব্যবহৃত হবে।
+
+> **নোট:** `assets/icon-only.png` বা `assets/icon-foreground.png` না থাকলে APK বিল্ডের সময় আইকন তৈরির ধাপে ত্রুটি দেখিয়ে বিল্ড থেমে যাবে।
+
+### ২. Commit এবং Push করুন
+ফাইলগুলো `assets/` ফোল্ডারে রেখে commit ও `main` ব্রাঞ্চে push করুন।
+
+### ৩. GitHub Actions Workflow চালান ও APK ডাউনলোড করুন
+- `main` ব্রাঞ্চে push করলে **Build Android APK** workflow স্বয়ংক্রিয়ভাবে চলবে, অথবা GitHub → **Actions** → **Build Android APK** → **Run workflow** থেকেও ম্যানুয়ালি চালাতে পারবেন।
+- বিল্ড শেষ হলে **Artifacts** (`amar-hisab-debug-apk`) বা **Releases** থেকে নতুন `amar-hisab-debug.apk` ফাইলটি ডাউনলোড করুন।
+
+### ৪. ফোনে নতুন APK ইনস্টল করার আগে জরুরি ধাপ
+Android ফোনের লঞ্চার পুরনো অ্যাপের আইকন ক্যাশ (cache) করে রাখে, তাই সরাসরি আপডেট করলে অনেক সময় নতুন আইকন সাথে সাথে দেখা যায় না:
+
+1. প্রথমে ফোনের পুরনো অ্যাপটি খুলে **সেটিংস → ব্যাকআপ** থেকে **JSON ব্যাকআপ এক্সপোর্ট** করে নিরাপদ জায়গায় সেভ করে রাখুন।
+2. এরপর ফোন থেকে পুরনো অ্যাপটি **আনইনস্টল (Uninstall)** করুন।
+3. ডাউনলোড করা নতুন `amar-hisab-debug.apk` ফাইলটি **ইনস্টল** করুন।
+4. নতুন অ্যাপটি খুলে **সেটিংস → ব্যাকআপ** থেকে আগে সেভ করা JSON ফাইলটি ইম্পোর্ট করে আপনার সব তথ্য ফিরিয়ে আনুন।

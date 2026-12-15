@@ -1,0 +1,8 @@
+{
+  "name": "হিসাব",
+  "description": "সহজ ও পরিচ্ছন্ন ব্যক্তিগত আয়-ব্যয়, মাসিক বাজেট, আপকামিং খরচ ও দেনা-পাওনা হিসাব রাখার বাংলা অ্যাপ।",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
