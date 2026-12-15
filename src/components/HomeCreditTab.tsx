@@ -69,6 +69,7 @@ interface HomeCreditTabProps {
     params: {
       amount: number;
       discountAmount?: number;
+      discountNote?: string;
       account: CashOrReserveAccountId;
       paymentParts?: DebtPaymentSplitPart[];
       date: string;
@@ -79,14 +80,26 @@ interface HomeCreditTabProps {
     date: string;
     account: CashOrReserveAccountId;
     paymentParts?: DebtPaymentSplitPart[];
-    allocations: { debtTxId: string; amount: number; discountAmount?: number }[];
+    discountNote?: string;
+    allocations: {
+      debtTxId: string;
+      amount: number;
+      discountAmount?: number;
+      discountNote?: string;
+    }[];
   }) => SettlementReceiptSummary | null;
   onUndoDebtSettlement?: (debtTxId: string, settlementId: string) => void;
   onUndoSettlementBatch?: (batchId: string) => void;
   onUpdateSingleSettlement?: (
     debtTxId: string,
     settlementId: string,
-    updates: { amount: number; discountAmount?: number; account: CashOrReserveAccountId; date: string }
+    updates: {
+      amount: number;
+      discountAmount?: number;
+      discountNote?: string;
+      account: CashOrReserveAccountId;
+      date: string;
+    }
   ) => void;
   onOpenAddCredit?: () => void;
   onNavigateDebts?: () => void;

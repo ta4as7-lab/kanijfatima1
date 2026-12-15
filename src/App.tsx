@@ -1959,10 +1959,9 @@ export default function App() {
 
     for (const st of sortedSettlements) {
       if (remainingLoanAllowance <= 0) break;
-      const rawDisc = isStoreCredit
-        ? Math.max(0, roundMoney(Number(st.discountAmount) || 0))
-        : 0;
-      const disc = Math.min(remainingLoanAllowance, remainingExpensePortion, rawDisc);
+      const rawDisc = Math.max(0, roundMoney(Number(st.discountAmount) || 0));
+      const disc = Math.min(remainingLoanAllowance, rawDisc);
+      const expDisc = Math.min(remainingExpensePortion, disc);
       const afterDiscAllowance = Math.max(0, roundMoney(remainingLoanAllowance - disc));
       const amt = Math.min(
         afterDiscAllowance,
@@ -1971,7 +1970,7 @@ export default function App() {
 
       if (amt <= 0 && disc <= 0) continue;
 
-      remainingExpensePortion = Math.max(0, roundMoney(remainingExpensePortion - disc));
+      remainingExpensePortion = Math.max(0, roundMoney(remainingExpensePortion - expDisc));
       remainingLoanAllowance = Math.max(0, roundMoney(remainingLoanAllowance - amt - disc));
 
       const expPaid = Math.min(amt, remainingExpensePortion);
@@ -1981,6 +1980,11 @@ export default function App() {
         0,
         Math.round((remainingExpensePortion - roundedExpPaid) * 100) / 100
       );
+
+      const cleanDiscNote =
+        disc > 0 && typeof st.discountNote === 'string' && st.discountNote.trim()
+          ? st.discountNote.trim()
+          : undefined;
 
       const existingIdx = nextExpenses.findIndex(
         (e) =>
@@ -2034,8 +2038,11 @@ export default function App() {
         };
         if (disc > 0) {
           nextSt.discountAmount = disc;
+          if (cleanDiscNote) nextSt.discountNote = cleanDiscNote;
+          else delete nextSt.discountNote;
         } else {
           delete nextSt.discountAmount;
+          delete nextSt.discountNote;
         }
         reconciledSettlements.push(nextSt);
       } else {
@@ -2048,8 +2055,11 @@ export default function App() {
         };
         if (disc > 0) {
           nextSt.discountAmount = disc;
+          if (cleanDiscNote) nextSt.discountNote = cleanDiscNote;
+          else delete nextSt.discountNote;
         } else {
           delete nextSt.discountAmount;
+          delete nextSt.discountNote;
         }
         reconciledSettlements.push(nextSt);
       }
@@ -3522,6 +3532,16 @@ export default function App() {
     repaymentData: Omit<LoanRepayment, 'id' | 'createdAt' | 'linkedExpenseId'>,
     editId?: string
   ) => {
+    const cleanAmt = Math.max(0, roundMoney(Number(repaymentData.amount) || 0));
+    const rawDisc = Math.max(0, roundMoney(Number(repaymentData.discountAmount) || 0));
+    const cleanDiscNote =
+      rawDisc > 0 &&
+      typeof repaymentData.discountNote === 'string' &&
+      repaymentData.discountNote.trim()
+        ? repaymentData.discountNote.trim()
+        : undefined;
+    if (cleanAmt <= 0 && rawDisc <= 0) return;
+
     updateData((prev) => {
       const now = Date.now();
       const repId = editId || generateId();
@@ -3534,45 +3554,86 @@ export default function App() {
         ? `${lender} (${repaymentData.note.trim()})`
         : lender;
 
-      let nextExpenses = [...prev.expenses];
-      let linkedExpenseId = oldRep?.linkedExpenseId;
+      const extraLoanExpensesSum = loan
+        ? prev.expenses
+            .filter(
+              (e) =>
+                e.account === 'loan' &&
+                (e.linkedLoanId === loan.id || e.id === loan.linkedExpenseId) &&
+                e.id !== loan.linkedExpenseId
+            )
+            .reduce((s, e) => s + e.amount, 0)
+        : 0;
+      const totalBorrowed = loan ? roundMoney(loan.amount + extraLoanExpensesSum) : 0;
+      const otherCleared = (prev.loanRepayments || [])
+        .filter((r) => r.loanId === repaymentData.loanId && r.id !== editId)
+        .reduce((s, r) => s + r.amount + (r.discountAmount || 0), 0);
+      const maxAllowed = loan
+        ? Math.max(0, roundMoney(totalBorrowed - otherCleared))
+        : roundMoney(cleanAmt + rawDisc);
 
-      if (linkedExpenseId && nextExpenses.some((e) => e.id === linkedExpenseId)) {
-        nextExpenses = nextExpenses.map((e) =>
-          e.id === linkedExpenseId
-            ? {
-                ...e,
-                amount: repaymentData.amount,
-                category: 'system',
-                subCategory: 'loan_repayment',
-                account: repaymentData.fromAccount,
-                date: repaymentData.date,
-                note: expenseNote,
-                linkedLoanId: repaymentData.loanId,
-                linkedLoanRepaymentId: repId,
-              }
-            : e
-        );
+      const actualDisc = Math.min(maxAllowed, rawDisc);
+      const actualAmt = Math.min(Math.max(0, roundMoney(maxAllowed - actualDisc)), cleanAmt);
+      if (actualAmt <= 0 && actualDisc <= 0) return prev;
+
+      let nextExpenses = [...prev.expenses];
+      let linkedExpenseId: string | undefined;
+
+      if (actualAmt > 0) {
+        const existingExpId = oldRep?.linkedExpenseId;
+        if (existingExpId && nextExpenses.some((e) => e.id === existingExpId)) {
+          linkedExpenseId = existingExpId;
+          nextExpenses = nextExpenses.map((e) =>
+            e.id === existingExpId
+              ? {
+                  ...e,
+                  amount: actualAmt,
+                  category: 'system',
+                  subCategory: 'loan_repayment',
+                  account: repaymentData.fromAccount,
+                  date: repaymentData.date,
+                  note: expenseNote,
+                  linkedLoanId: repaymentData.loanId,
+                  linkedLoanRepaymentId: repId,
+                }
+              : e
+          );
+        } else {
+          linkedExpenseId = generateId();
+          nextExpenses.push({
+            id: linkedExpenseId,
+            amount: actualAmt,
+            category: 'system',
+            subCategory: 'loan_repayment',
+            account: repaymentData.fromAccount,
+            date: repaymentData.date,
+            note: expenseNote,
+            createdAt: now,
+            linkedLoanId: repaymentData.loanId,
+            linkedLoanRepaymentId: repId,
+          });
+        }
       } else {
-        linkedExpenseId = generateId();
-        nextExpenses.push({
-          id: linkedExpenseId,
-          amount: repaymentData.amount,
-          category: 'system',
-          subCategory: 'loan_repayment',
-          account: repaymentData.fromAccount,
-          date: repaymentData.date,
-          note: expenseNote,
-          createdAt: now,
-          linkedLoanId: repaymentData.loanId,
-          linkedLoanRepaymentId: repId,
-        });
+        nextExpenses = nextExpenses.filter(
+          (e) => e.id !== oldRep?.linkedExpenseId && e.linkedLoanRepaymentId !== repId
+        );
+        linkedExpenseId = undefined;
       }
 
       const savedRep: LoanRepayment = {
-        ...repaymentData,
+        loanId: repaymentData.loanId,
+        amount: actualAmt,
+        ...(actualDisc > 0
+          ? {
+              discountAmount: actualDisc,
+              ...(cleanDiscNote ? { discountNote: cleanDiscNote } : {}),
+            }
+          : {}),
+        fromAccount: repaymentData.fromAccount,
+        date: repaymentData.date,
+        note: repaymentData.note,
         id: repId,
-        linkedExpenseId,
+        ...(linkedExpenseId ? { linkedExpenseId } : {}),
         createdAt: oldRep ? oldRep.createdAt : now,
       };
 
@@ -3586,9 +3647,10 @@ export default function App() {
         expenses: nextExpenses,
         settings: {
           ...prev.settings,
-          lastUsedAccount: isCashAccount(repaymentData.fromAccount)
-            ? repaymentData.fromAccount
-            : prev.settings.lastUsedAccount,
+          lastUsedAccount:
+            actualAmt > 0 && isCashAccount(repaymentData.fromAccount)
+              ? repaymentData.fromAccount
+              : prev.settings.lastUsedAccount,
         },
       };
     });
@@ -3597,9 +3659,13 @@ export default function App() {
         ? isEn
           ? 'Repayment updated'
           : 'ঋণ পরিশোধ আপডেট হয়েছে'
-        : isEn
-          ? 'Loan repayment recorded'
-          : 'ঋণ পরিশোধ সংরক্ষিত হয়েছে'
+        : cleanAmt === 0 && rawDisc > 0
+          ? isEn
+            ? `Discount ${formatTaka(rawDisc, { lang })} recorded`
+            : `ছাড় ${formatTaka(rawDisc, { lang })} সংরক্ষিত হয়েছে`
+          : isEn
+            ? 'Loan repayment recorded'
+            : 'ঋণ পরিশোধ সংরক্ষিত হয়েছে'
     );
   };
 
@@ -6259,6 +6325,16 @@ export default function App() {
         };
       }
 
+      const cleanDisc =
+        tx.type === 'repayment_paid'
+          ? Math.max(0, roundMoney(Number(tx.discountAmount) || 0))
+          : 0;
+      const cleanDiscNote =
+        cleanDisc > 0 && typeof tx.discountNote === 'string' && tx.discountNote.trim()
+          ? tx.discountNote.trim()
+          : undefined;
+      const cleanTxAmount = Math.max(0, roundMoney(Number(tx.amount) || 0));
+
       if (hasSplitParts || editSplitGroupId) {
         const replacedTxs = editSplitGroupId
           ? prev.debtTransactions.filter(
@@ -6301,7 +6377,7 @@ export default function App() {
           : [
               {
                 account: normalizedParts[0]?.account || tx.account || 'cash',
-                amount: roundMoney(tx.amount),
+                amount: cleanTxAmount,
               },
             ];
         const nextGroupId =
@@ -6314,7 +6390,7 @@ export default function App() {
           let linkedExpenseId: string | undefined;
           let linkedIncomeId: string | undefined;
 
-          if (tx.type === 'repayment_paid') {
+          if (tx.type === 'repayment_paid' && part.amount > 0) {
             linkedExpenseId = generateId();
             nextExpenses.push({
               id: linkedExpenseId,
@@ -6327,7 +6403,7 @@ export default function App() {
               createdAt: partCreatedAt,
               linkedDebtTxId: partTxId,
             });
-          } else if (tx.type === 'repayment_received') {
+          } else if (tx.type === 'repayment_received' && part.amount > 0) {
             linkedIncomeId = generateId();
             nextIncomes.push({
               id: linkedIncomeId,
@@ -6342,11 +6418,18 @@ export default function App() {
             });
           }
 
+          const { discountAmount: _ignoredDisc, discountNote: _ignoredNote, ...baseTxFields } = tx;
           createdDebtTxs.push({
-            ...tx,
+            ...baseTxFields,
             id: partTxId,
             account: part.account,
             amount: part.amount,
+            ...(idx === 0 && cleanDisc > 0
+              ? {
+                  discountAmount: cleanDisc,
+                  ...(cleanDiscNote ? { discountNote: cleanDiscNote } : {}),
+                }
+              : {}),
             createdAt: partCreatedAt,
             linkedExpenseId,
             linkedIncomeId,
@@ -6354,6 +6437,8 @@ export default function App() {
           });
         });
 
+        const hasCashPart = partsToCreate.some((p) => p.amount > 0);
+        const lastPartAccount = partsToCreate[partsToCreate.length - 1]?.account;
         return {
           ...prev,
           debtTransactions: [...keptDebtTxs, ...createdDebtTxs],
@@ -6361,11 +6446,10 @@ export default function App() {
           incomes: nextIncomes,
           settings: {
             ...prev.settings,
-            lastUsedAccount: isCashAccount(
-              partsToCreate[partsToCreate.length - 1].account
-            )
-              ? (partsToCreate[partsToCreate.length - 1].account as CashAccountId)
-              : prev.settings.lastUsedAccount,
+            lastUsedAccount:
+              hasCashPart && lastPartAccount && isCashAccount(lastPartAccount)
+                ? (lastPartAccount as CashAccountId)
+                : prev.settings.lastUsedAccount,
             onboardingDismissed: true,
           },
         };
@@ -6376,8 +6460,8 @@ export default function App() {
       let linkedExpenseId: string | undefined;
       let linkedIncomeId: string | undefined;
 
-      // Sync linked expense for repayment_paid
-      if (tx.type === 'repayment_paid') {
+      // Sync linked expense for repayment_paid (only when real cash > 0)
+      if (tx.type === 'repayment_paid' && cleanTxAmount > 0) {
         const existingExpId = oldTx?.linkedExpenseId;
         const hasExistingExp =
           existingExpId && nextExpenses.some((e) => e.id === existingExpId);
@@ -6387,7 +6471,7 @@ export default function App() {
             e.id === existingExpId
               ? {
                   ...e,
-                  amount: tx.amount,
+                  amount: cleanTxAmount,
                   category: 'system',
                   subCategory: 'debt_repayment',
                   account: tx.account,
@@ -6401,7 +6485,7 @@ export default function App() {
           linkedExpenseId = generateId();
           nextExpenses.push({
             id: linkedExpenseId,
-            amount: tx.amount,
+            amount: cleanTxAmount,
             category: 'system',
             subCategory: 'debt_repayment',
             account: tx.account,
@@ -6418,7 +6502,7 @@ export default function App() {
       }
 
       // Sync linked income for repayment_received
-      if (tx.type === 'repayment_received') {
+      if (tx.type === 'repayment_received' && cleanTxAmount > 0) {
         const existingIncId = oldTx?.linkedIncomeId;
         const hasExistingInc =
           existingIncId && nextIncomes.some((i) => i.id === existingIncId);
@@ -6428,7 +6512,7 @@ export default function App() {
             i.id === existingIncId
               ? {
                   ...i,
-                  amount: tx.amount,
+                  amount: cleanTxAmount,
                   account: tx.account,
                   date: tx.date,
                   note: linkedNote,
@@ -6442,7 +6526,7 @@ export default function App() {
           linkedIncomeId = generateId();
           nextIncomes.push({
             id: linkedIncomeId,
-            amount: tx.amount,
+            amount: cleanTxAmount,
             account: tx.account,
             date: tx.date,
             note: linkedNote,
@@ -6458,9 +6542,17 @@ export default function App() {
         );
       }
 
+      const { discountAmount: _ignoredDisc, discountNote: _ignoredNote, ...baseTxFields } = tx;
       const savedTx: DebtTransaction = {
-        ...tx,
+        ...baseTxFields,
         id: txId,
+        amount: cleanTxAmount,
+        ...(cleanDisc > 0
+          ? {
+              discountAmount: cleanDisc,
+              ...(cleanDiscNote ? { discountNote: cleanDiscNote } : {}),
+            }
+          : {}),
         createdAt: oldTx ? oldTx.createdAt : now,
         linkedExpenseId,
         linkedIncomeId,
@@ -6477,9 +6569,10 @@ export default function App() {
         incomes: nextIncomes,
         settings: {
           ...prev.settings,
-          lastUsedAccount: isCashAccount(tx.account)
-            ? tx.account
-            : prev.settings.lastUsedAccount,
+          lastUsedAccount:
+            cleanTxAmount > 0 && isCashAccount(tx.account)
+              ? tx.account
+              : prev.settings.lastUsedAccount,
           onboardingDismissed: true,
         },
       };
@@ -6497,9 +6590,15 @@ export default function App() {
           ? isEn
             ? 'Transaction updated'
             : 'লেনদেন আপডেট হয়েছে'
-          : isEn
-            ? 'Transaction saved'
-            : 'লেনদেন সংরক্ষিত হয়েছে'
+          : tx.type === 'repayment_paid' &&
+              tx.amount === 0 &&
+              (tx.discountAmount || 0) > 0
+            ? isEn
+              ? `Discount ${formatTaka(tx.discountAmount || 0, { lang })} recorded`
+              : `ছাড় ${formatTaka(tx.discountAmount || 0, { lang })} সংরক্ষিত হয়েছে`
+            : isEn
+              ? 'Transaction saved'
+              : 'লেনদেন সংরক্ষিত হয়েছে'
       );
     }
   };
@@ -6879,6 +6978,7 @@ export default function App() {
     params: {
       amount: number;
       discountAmount?: number;
+      discountNote?: string;
       account: CashOrReserveAccountId;
       date: string;
       paymentParts?: DebtPaymentSplitPart[];
@@ -6892,13 +6992,15 @@ export default function App() {
     const kind = getCreditKind(targetNow, friendMapNow);
     const isStore = kind === 'store_credit';
     const prevRemaining = getCreditRemaining(targetNow);
-    const remExpPortion = getDebtTxRemainingExpensePortion(targetNow);
 
     const rawDiscount = params.discountAmount ? roundMoney(params.discountAmount) : 0;
     if (!Number.isFinite(rawDiscount) || rawDiscount < 0) return null;
-    if (!isStore && rawDiscount > 0) return null;
-    if (rawDiscount > remExpPortion + 0.001) return null;
-    const discountAmt = Math.min(prevRemaining, remExpPortion, rawDiscount);
+    if (rawDiscount > prevRemaining + 0.001) return null;
+    const discountAmt = Math.min(prevRemaining, rawDiscount);
+    const cleanDiscNote =
+      discountAmt > 0 && typeof params.discountNote === 'string' && params.discountNote.trim()
+        ? params.discountNote.trim()
+        : undefined;
 
     const rawPay = roundMoney(params.amount);
     if (!Number.isFinite(rawPay) || rawPay < 0) return null;
@@ -6952,8 +7054,7 @@ export default function App() {
       const tx = prev.debtTransactions.find((t) => t.id === debtTxId);
       if (!tx) return prev;
       const remaining = getCreditRemaining(tx);
-      const remExp = getDebtTxRemainingExpensePortion(tx);
-      const actualDiscount = Math.min(remaining, remExp, discountAmt);
+      const actualDiscount = Math.min(remaining, discountAmt);
       let remainingNeeded = Math.min(
         Math.max(0, roundMoney(remaining - actualDiscount)),
         payAmt
@@ -6967,6 +7068,7 @@ export default function App() {
           id: singleSettlementId || generateId(),
           amount: 0,
           discountAmount: actualDiscount,
+          ...(cleanDiscNote ? { discountNote: cleanDiscNote } : {}),
           account: params.account,
           date: params.date,
           createdAt: now,
@@ -6980,7 +7082,12 @@ export default function App() {
           createdSettlements.push({
             id: singleSettlementId && idx === 0 ? singleSettlementId : generateId(),
             amount: partAmt,
-            ...(idx === 0 && actualDiscount > 0 ? { discountAmount: actualDiscount } : {}),
+            ...(idx === 0 && actualDiscount > 0
+              ? {
+                  discountAmount: actualDiscount,
+                  ...(cleanDiscNote ? { discountNote: cleanDiscNote } : {}),
+                }
+              : {}),
             account: p.account,
             date: params.date,
             ...(batchId ? { batchId } : {}),
@@ -7048,17 +7155,31 @@ export default function App() {
   };
 
   const handleSmartSettleBatch = (params: {
-    allocations: { debtTxId: string; amount: number; discountAmount?: number }[];
+    allocations: {
+      debtTxId: string;
+      amount: number;
+      discountAmount?: number;
+      discountNote?: string;
+    }[];
     account: CashOrReserveAccountId;
     date: string;
     paymentParts?: DebtPaymentSplitPart[];
+    discountNote?: string;
   }): SettlementReceiptSummary | null => {
     if (!params.date) return null;
+    const batchDiscNote =
+      typeof params.discountNote === 'string' && params.discountNote.trim()
+        ? params.discountNote.trim()
+        : undefined;
     const validAllocations = params.allocations
       .map((a) => ({
         debtTxId: a.debtTxId,
         amount: Math.max(0, roundMoney(a.amount)),
         discountAmount: Math.max(0, roundMoney(a.discountAmount || 0)),
+        discountNote:
+          typeof a.discountNote === 'string' && a.discountNote.trim()
+            ? a.discountNote.trim()
+            : batchDiscNote,
       }))
       .filter(
         (a) =>
@@ -7080,13 +7201,11 @@ export default function App() {
       const kind = getCreditKind(tx, friendMapNow);
       const txIsStore = kind === 'store_credit';
       const prevRem = getCreditRemaining(tx);
-      const remExp = getDebtTxRemainingExpensePortion(tx);
 
-      if (alloc.discountAmount > 0 && !txIsStore) return null;
-      if (alloc.discountAmount > remExp + 0.001) return null;
+      if (alloc.discountAmount > prevRem + 0.001) return null;
       if (alloc.amount + alloc.discountAmount > prevRem + 0.001) return null;
 
-      const discAmt = Math.min(prevRem, remExp, alloc.discountAmount);
+      const discAmt = Math.min(prevRem, alloc.discountAmount);
       const payAmt = Math.min(Math.max(0, roundMoney(prevRem - discAmt)), alloc.amount);
       if (payAmt <= 0 && discAmt <= 0) continue;
 
@@ -7146,17 +7265,18 @@ export default function App() {
         const req = allocMap.get(tx.id);
         if (!req || (req.amount <= 0 && req.discountAmount <= 0)) return tx;
         const rem = getCreditRemaining(tx);
-        const remExp = getDebtTxRemainingExpensePortion(tx);
-        const discAmt = Math.min(rem, remExp, req.discountAmount);
+        const discAmt = Math.min(rem, req.discountAmount);
         let needCash = Math.min(Math.max(0, roundMoney(rem - discAmt)), req.amount);
         if (needCash <= 0 && discAmt <= 0) return tx;
 
+        const itemDiscNote = discAmt > 0 ? req.discountNote : undefined;
         const createdForTx: DebtSettlement[] = [];
         if (needCash <= 0 && discAmt > 0) {
           createdForTx.push({
             id: singleSettlementId && tx.id === singleTxId ? singleSettlementId : generateId(),
             amount: 0,
             discountAmount: discAmt,
+            ...(itemDiscNote ? { discountNote: itemDiscNote } : {}),
             account: params.account,
             date: params.date,
             ...(batchId ? { batchId } : {}),
@@ -7177,7 +7297,10 @@ export default function App() {
                   : generateId(),
               amount: take,
               ...(discAmt > 0 && createdForTx.length === 0
-                ? { discountAmount: discAmt }
+                ? {
+                    discountAmount: discAmt,
+                    ...(itemDiscNote ? { discountNote: itemDiscNote } : {}),
+                  }
                 : {}),
               account: pr.account,
               date: params.date,
@@ -7300,6 +7423,7 @@ export default function App() {
     updates: {
       amount: number;
       discountAmount?: number;
+      discountNote?: string;
       account: CashOrReserveAccountId;
       date: string;
     }
@@ -7307,44 +7431,33 @@ export default function App() {
     const cleanAmt = Math.max(0, roundMoney(updates.amount));
     const hasDiscUpdate = typeof updates.discountAmount === 'number';
     const rawNewDisc = hasDiscUpdate ? Math.max(0, roundMoney(updates.discountAmount || 0)) : 0;
+    const hasDiscNoteUpdate = updates.discountNote !== undefined;
 
     updateData((prev) => {
       const tx = prev.debtTransactions.find((t) => t.id === debtTxId);
       if (!tx) return prev;
       const existingSt = (tx.settlements || []).find((s) => s.id === settlementId);
       if (!existingSt) return prev;
-      const friendMapPrev = new Map<string, Friend>(prev.friends.map((f) => [f.id, f]));
-      const isStore = getCreditKind(tx, friendMapPrev) === 'store_credit';
-      const targetDisc = isStore
-        ? hasDiscUpdate
-          ? rawNewDisc
-          : Math.max(0, roundMoney(existingSt.discountAmount || 0))
-        : 0;
+      const targetDisc = hasDiscUpdate
+        ? rawNewDisc
+        : Math.max(0, roundMoney(existingSt.discountAmount || 0));
 
       const otherPaid = (tx.settlements || [])
         .filter((s) => s.id !== settlementId)
         .reduce((sum, s) => sum + s.amount + (s.discountAmount || 0), 0);
-      const otherExpUsed = (tx.settlements || [])
-        .filter((s) => s.id !== settlementId)
-        .reduce(
-          (sum, s) =>
-            sum +
-            (typeof s.expensePortionPaid === 'number'
-              ? s.expensePortionPaid
-              : s.linkedExpenseId
-                ? s.amount
-                : 0) +
-            (s.discountAmount || 0),
-          0
-        );
-      const maxDiscAllowed = Math.max(
-        0,
-        roundMoney(Math.min(tx.amount - otherPaid, getDebtTxExpensePortion(tx) - otherExpUsed))
-      );
+      const cancelledAmt = Math.max(0, roundMoney(tx.cancelledAmount || 0));
+      const maxDiscAllowed = Math.max(0, roundMoney(tx.amount - cancelledAmt - otherPaid));
       const clampedDisc = Math.min(maxDiscAllowed, targetDisc);
-      const maxAmtAllowed = Math.max(0, roundMoney(tx.amount - otherPaid - clampedDisc));
+      const maxAmtAllowed = Math.max(0, roundMoney(maxDiscAllowed - clampedDisc));
       const clampedAmt = Math.min(maxAmtAllowed, cleanAmt);
       if (clampedAmt <= 0 && clampedDisc <= 0) return prev;
+
+      const resolvedDiscNote =
+        clampedDisc > 0
+          ? hasDiscNoteUpdate
+            ? updates.discountNote?.trim() || undefined
+            : existingSt.discountNote?.trim() || undefined
+          : undefined;
 
       const nextSettlements = (tx.settlements || []).map((s) => {
         if (s.id !== settlementId) return s;
@@ -7356,8 +7469,11 @@ export default function App() {
         };
         if (clampedDisc > 0) {
           nextSt.discountAmount = clampedDisc;
+          if (resolvedDiscNote) nextSt.discountNote = resolvedDiscNote;
+          else delete nextSt.discountNote;
         } else {
           delete nextSt.discountAmount;
+          delete nextSt.discountNote;
         }
         return nextSt;
       });

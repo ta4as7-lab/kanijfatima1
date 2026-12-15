@@ -146,6 +146,7 @@ export interface LoanSummary {
   loan: LoanEntry;
   totalBorrowed: number;
   totalRepaid: number;
+  totalDiscount: number;
   remaining: number;
   repayments: LoanRepayment[];
   linkedExpenses: ExpenseEntry[];
@@ -156,6 +157,7 @@ export function computeLoanTotals(data: HisabData): {
   unlinkedLoanExpenses: ExpenseEntry[];
   totalBorrowed: number;
   totalRepaid: number;
+  totalDiscount: number;
   totalOutstanding: number;
 } {
   const loans = data.loans || [];
@@ -170,18 +172,22 @@ export function computeLoanTotals(data: HisabData): {
     const extraExpensesSum = linkedExpenses
       .filter((e) => e.id !== loan.linkedExpenseId)
       .reduce((s, e) => s + e.amount, 0);
-    const totalBorrowed = loan.amount + extraExpensesSum;
+    const totalBorrowed = roundMoney(loan.amount + extraExpensesSum);
 
     const repayments = repaymentsAll
       .filter((r) => r.loanId === loan.id)
       .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
-    const totalRepaid = repayments.reduce((s, r) => s + r.amount, 0);
-    const remaining = Math.max(0, Math.round((totalBorrowed - totalRepaid) * 100) / 100);
+    const totalRepaid = roundMoney(repayments.reduce((s, r) => s + r.amount, 0));
+    const totalDiscount = roundMoney(
+      repayments.reduce((s, r) => s + (r.discountAmount || 0), 0)
+    );
+    const remaining = Math.max(0, roundMoney(totalBorrowed - totalRepaid - totalDiscount));
 
     return {
       loan,
       totalBorrowed,
       totalRepaid,
+      totalDiscount,
       remaining,
       repayments,
       linkedExpenses,
@@ -195,9 +201,11 @@ export function computeLoanTotals(data: HisabData): {
   );
   const unlinkedSum = unlinkedLoanExpenses.reduce((s, e) => s + e.amount, 0);
 
-  const totalBorrowed =
-    summaries.reduce((s, item) => s + item.totalBorrowed, 0) + unlinkedSum;
-  const totalRepaid = summaries.reduce((s, item) => s + item.totalRepaid, 0);
+  const totalBorrowed = roundMoney(
+    summaries.reduce((s, item) => s + item.totalBorrowed, 0) + unlinkedSum
+  );
+  const totalRepaid = roundMoney(summaries.reduce((s, item) => s + item.totalRepaid, 0));
+  const totalDiscount = roundMoney(summaries.reduce((s, item) => s + item.totalDiscount, 0));
   const totalOutstanding =
     summaries.reduce((s, item) => s + item.remaining, 0) + unlinkedSum;
 
@@ -206,7 +214,8 @@ export function computeLoanTotals(data: HisabData): {
     unlinkedLoanExpenses,
     totalBorrowed,
     totalRepaid,
-    totalOutstanding: Math.max(0, Math.round(totalOutstanding * 100) / 100),
+    totalDiscount,
+    totalOutstanding: Math.max(0, roundMoney(totalOutstanding)),
   };
 }
 
@@ -1062,6 +1071,21 @@ export function computeMonthSummary(
       if (st.discountAmount && st.discountAmount > 0 && getMonthKeyFromDate(st.date) === monthKey) {
         totalDiscountsReceived = roundMoney(totalDiscountsReceived + st.discountAmount);
       }
+    }
+    if (
+      !tx.isLoanExpense &&
+      !tx.isBazarExtra &&
+      tx.type === 'repayment_paid' &&
+      tx.discountAmount &&
+      tx.discountAmount > 0 &&
+      getMonthKeyFromDate(tx.date) === monthKey
+    ) {
+      totalDiscountsReceived = roundMoney(totalDiscountsReceived + tx.discountAmount);
+    }
+  }
+  for (const rep of data.loanRepayments || []) {
+    if (rep.discountAmount && rep.discountAmount > 0 && getMonthKeyFromDate(rep.date) === monthKey) {
+      totalDiscountsReceived = roundMoney(totalDiscountsReceived + rep.discountAmount);
     }
   }
 

@@ -271,6 +271,8 @@ export interface LoanRepayment {
   id: string;
   loanId: string;
   amount: number;
+  discountAmount?: number;
+  discountNote?: string;
   fromAccount: CashOrReserveAccountId;
   date: string; // YYYY-MM-DD
   note: string;
@@ -358,6 +360,7 @@ export interface DebtSettlement {
   expensePortionPaid?: number;
   extraCashPortionPaid?: number;
   discountAmount?: number;
+  discountNote?: string;
   account: CashOrReserveAccountId;
   date: string; // YYYY-MM-DD
   linkedExpenseId?: string;
@@ -382,6 +385,8 @@ export interface DebtTransaction {
   friendId: string;
   type: DebtTransactionType;
   amount: number;
+  discountAmount?: number;
+  discountNote?: string;
   account: CashOrReserveAccountId;
   date: string; // YYYY-MM-DD
   dueDate?: string; // YYYY-MM-DD (optional due date for store credit / loan)

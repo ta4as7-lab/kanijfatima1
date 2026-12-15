@@ -320,6 +320,8 @@ export type PlainDebtDisplayRow =
       date: string;
       note: string;
       totalAmount: number;
+      totalDiscount?: number;
+      discountNote?: string;
       parts: DebtPaymentSplitPart[];
       createdAt: number;
     }
@@ -356,6 +358,10 @@ export function groupPlainDebtTxsForDisplay(
         const totalAmount = roundMoney(
           ordered.reduce((s, m) => s + (Number(m.amount) || 0), 0)
         );
+        const totalDiscount = roundMoney(
+          ordered.reduce((s, m) => s + (Number(m.discountAmount) || 0), 0)
+        );
+        const discountNote = ordered.find((m) => m.discountNote?.trim())?.discountNote?.trim();
         const parts = summarizePartsByAccount(
           ordered.map((m) => ({ account: m.account || 'cash', amount: m.amount }))
         );
@@ -367,6 +373,8 @@ export function groupPlainDebtTxsForDisplay(
           date: ordered[0].date,
           note: ordered[0].note || '',
           totalAmount,
+          ...(totalDiscount > 0 ? { totalDiscount } : {}),
+          ...(discountNote ? { discountNote } : {}),
           parts,
           createdAt: Math.max(...ordered.map((m) => m.createdAt || 0)),
         });

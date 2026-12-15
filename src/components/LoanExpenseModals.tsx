@@ -87,6 +87,7 @@ interface SettleLoanExpenseModalProps {
     params: {
       amount: number;
       discountAmount?: number;
+      discountNote?: string;
       account: CashOrReserveAccountId;
       paymentParts?: DebtPaymentSplitPart[];
       date: string;
@@ -111,6 +112,7 @@ export const SettleLoanExpenseModal: React.FC<SettleLoanExpenseModalProps> = ({
   const [amountStr, setAmountStr] = useState('');
   const [discountMode, setDiscountMode] = useState<'amount' | 'percent'>('amount');
   const [discountStr, setDiscountStr] = useState('');
+  const [discountNoteStr, setDiscountNoteStr] = useState('');
   const [account, setAccount] = useState<CashOrReserveAccountId>(defaultAccount || 'cash');
   const [isSplitPayment, setIsSplitPayment] = useState(false);
   const [splitParts, setSplitParts] = useState<DebtSplitPartDraft[]>(() =>
@@ -131,6 +133,7 @@ export const SettleLoanExpenseModal: React.FC<SettleLoanExpenseModalProps> = ({
       setAmountStr('');
       setDiscountMode('amount');
       setDiscountStr('');
+      setDiscountNoteStr('');
       setAccount(defaultAccount || 'cash');
       setIsSplitPayment(false);
       setSplitParts(createInitialDebtSplitParts(defaultAccount || 'cash'));
@@ -147,6 +150,7 @@ export const SettleLoanExpenseModal: React.FC<SettleLoanExpenseModalProps> = ({
       setAmountStr(rem > 0 ? String(rem) : '');
       setDiscountMode('amount');
       setDiscountStr('');
+      setDiscountNoteStr('');
       setAccount(defaultAccount || 'cash');
       setIsSplitPayment(false);
       setSplitParts(createInitialDebtSplitParts(defaultAccount || 'cash'));
@@ -209,13 +213,10 @@ export const SettleLoanExpenseModal: React.FC<SettleLoanExpenseModalProps> = ({
         ? roundMoney(maxRemaining * (rawDiscountInput / 100))
         : roundMoney(rawDiscountInput)
       : 0;
-  const maxDiscountAllowed = isStoreCredit ? Math.min(maxRemaining, remExpPortion) : 0;
-  const discountExceedsExpense =
-    isStoreCredit && rawDiscountAmount > remExpPortion + 0.001;
-  const discountExceedsRemaining =
-    isStoreCredit && rawDiscountAmount > maxRemaining + 0.001;
+  const maxDiscountAllowed = maxRemaining;
+  const discountExceedsRemaining = rawDiscountAmount > maxRemaining + 0.001;
   const validDiscount =
-    isStoreCredit && !discountNegative && !discountExceedsExpense && !discountExceedsRemaining
+    !discountNegative && !discountExceedsRemaining
       ? Math.min(maxDiscountAllowed, rawDiscountAmount)
       : 0;
   const payWithDiscountAmount = Math.max(0, roundMoney(maxRemaining - validDiscount));
@@ -229,9 +230,12 @@ export const SettleLoanExpenseModal: React.FC<SettleLoanExpenseModalProps> = ({
   const clampedAmt = isValidAmt
     ? Math.min(maxRemaining, Math.round(parsedAmount * 100) / 100)
     : 0;
-  const effectiveRemExp = isStoreCredit
-    ? Math.max(0, roundMoney(remExpPortion - validDiscount))
-    : remExpPortion;
+  const liveClearedTotal = roundMoney(clampedAmt + validDiscount);
+  const liveRemainingDue = Math.max(0, roundMoney(maxRemaining - liveClearedTotal));
+  const effectiveRemExp = Math.max(
+    0,
+    roundMoney(remExpPortion - Math.min(remExpPortion, validDiscount))
+  );
   const expPortionPreview = Math.min(clampedAmt, effectiveRemExp);
   const extraCashPreview = Math.max(
     0,
@@ -260,22 +264,14 @@ export const SettleLoanExpenseModal: React.FC<SettleLoanExpenseModalProps> = ({
       );
       return;
     }
-    if (isStoreCredit && discountNegative) {
+    if (discountNegative) {
       setError(isEn ? 'Discount cannot be negative' : 'ছাড়ের পরিমাণ ঋণাত্মক হতে পারবে না');
       return;
     }
-    if (isStoreCredit && discountExceedsExpense) {
+    if (discountExceedsRemaining) {
       setError(
         isEn
-          ? `Discount (${formatTaka(rawDiscountAmount, { lang })}) cannot exceed remaining expense portion (${formatTaka(remExpPortion, { lang })})`
-          : `ছাড় (${formatTaka(rawDiscountAmount, { lang })}) বাকি খরচের অংশ (${formatTaka(remExpPortion, { lang })})-এর বেশি হতে পারবে না`
-      );
-      return;
-    }
-    if (isStoreCredit && discountExceedsRemaining) {
-      setError(
-        isEn
-          ? `Discount (${formatTaka(rawDiscountAmount, { lang })}) cannot exceed remaining ${formatTaka(maxRemaining, { lang })}`
+          ? `Discount (${formatTaka(rawDiscountAmount, { lang })}) cannot exceed remaining due ${formatTaka(maxRemaining, { lang })}`
           : `ছাড় (${formatTaka(rawDiscountAmount, { lang })}) বাকি ${formatTaka(maxRemaining, { lang })}-এর বেশি হতে পারবে না`
       );
       return;
@@ -285,14 +281,14 @@ export const SettleLoanExpenseModal: React.FC<SettleLoanExpenseModalProps> = ({
       hasAmountText && Number.isFinite(parsedAmount)
         ? Math.min(maxRemaining, Math.round(parsedAmount * 100) / 100)
         : 0;
-    const finalDiscount = isStoreCredit ? validDiscount : 0;
+    const finalDiscount = validDiscount;
     const totalEffect = roundMoney(finalAmount + finalDiscount);
 
     if (totalEffect > maxRemaining + 0.001) {
       setError(
         isEn
-          ? `Total payment and discount cannot exceed remaining ${formatTaka(maxRemaining, { lang })}`
-          : `মোট পরিশোধ এবং ছাড় বাকি ${formatTaka(maxRemaining, { lang })}-এর বেশি হতে পারবে না`
+          ? `Paid + discount cannot exceed remaining due ${formatTaka(maxRemaining, { lang })}`
+          : `পরিশোধ এবং ছাড় মিলিয়ে বাকি ${formatTaka(maxRemaining, { lang })}-এর বেশি হতে পারবে না`
       );
       return;
     }
@@ -329,9 +325,12 @@ export const SettleLoanExpenseModal: React.FC<SettleLoanExpenseModalProps> = ({
     try {
       const paymentParts =
         isSplitPayment && submitSplit ? submitSplit.parsedParts : undefined;
+      const cleanDiscNote =
+        finalDiscount > 0 && discountNoteStr.trim() ? discountNoteStr.trim() : undefined;
       const res = onConfirmSettle(tx.id, {
         amount: finalAmount,
         discountAmount: finalDiscount > 0 ? finalDiscount : undefined,
+        ...(cleanDiscNote ? { discountNote: cleanDiscNote } : {}),
         account: paymentParts?.[0]?.account || account,
         ...(paymentParts ? { paymentParts } : {}),
         date,
@@ -467,85 +466,100 @@ export const SettleLoanExpenseModal: React.FC<SettleLoanExpenseModalProps> = ({
             </div>
           </div>
 
-          {isStoreCredit && (
-            <div className="space-y-2 p-3.5 rounded-2xl bg-emerald-500/5 dark:bg-emerald-500/10 border border-emerald-500/20">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-                  {isEn ? 'Discount / ছাড়' : 'ছাড় (Discount)'}
-                </label>
-                <div className="flex items-center gap-1 bg-white dark:bg-[#121018] p-0.5 rounded-lg border border-emerald-500/30 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDiscountMode('amount');
-                      setError('');
-                    }}
-                    className={`px-2 py-1 rounded font-medium transition-colors ${discountMode === 'amount' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400'}`}
-                  >
-                    ৳ {isEn ? 'amount' : 'টাকা'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDiscountMode('percent');
-                      setError('');
-                    }}
-                    className={`px-2 py-1 rounded font-medium transition-colors ${discountMode === 'percent' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400'}`}
-                  >
-                    % {isEn ? 'percent' : 'শতাংশ'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  placeholder={discountMode === 'percent' ? 'e.g. 10' : 'e.g. 50'}
-                  value={discountStr}
-                  onChange={(e) => {
-                    setDiscountStr(e.target.value);
-                    setError('');
-                  }}
-                  className="flex-1 min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#121018] border border-emerald-500/30 text-sm font-bold text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-emerald-500 tabular-nums"
-                />
+          <div className="space-y-2 p-3.5 rounded-2xl bg-emerald-500/5 dark:bg-emerald-500/10 border border-emerald-500/20">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                {isEn ? 'Discount / ছাড় (optional)' : 'ছাড় / Discount (ঐচ্ছিক)'}
+              </label>
+              <div className="flex items-center gap-1 bg-white dark:bg-[#121018] p-0.5 rounded-lg border border-emerald-500/30 text-xs">
                 <button
                   type="button"
                   onClick={() => {
-                    if (discountExceedsExpense) {
-                      setError(
-                        isEn
-                          ? `Discount (${formatTaka(rawDiscountAmount, { lang })}) cannot exceed remaining expense portion (${formatTaka(remExpPortion, { lang })})`
-                          : `ছাড় (${formatTaka(rawDiscountAmount, { lang })}) বাকি খরচের অংশ (${formatTaka(remExpPortion, { lang })})-এর বেশি হতে পারবে না`
-                      );
-                      return;
-                    }
-                    setAmountStr(String(payWithDiscountAmount));
+                    setDiscountMode('amount');
                     setError('');
                   }}
-                  className="px-3 min-h-[40px] text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/40 hover:bg-emerald-200 dark:hover:bg-emerald-900/60 rounded-xl transition-colors whitespace-nowrap"
+                  className={`px-2 py-1 rounded font-medium transition-colors ${discountMode === 'amount' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400'}`}
                 >
-                  {isEn ? 'Pay in full with discount' : 'ছাড় সহ ফুল পেমেন্ট'}
+                  ৳ {isEn ? 'amount' : 'টাকা'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDiscountMode('percent');
+                    setError('');
+                  }}
+                  className={`px-2 py-1 rounded font-medium transition-colors ${discountMode === 'percent' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400'}`}
+                >
+                  % {isEn ? 'percent' : 'শতাংশ'}
                 </button>
               </div>
-
-              {discountExceedsExpense && (
-                <p className="text-[11px] font-semibold text-red-600 dark:text-red-400 tabular-nums">
-                  {isEn
-                    ? `Exceeds remaining unpaid expense portion (${formatTaka(remExpPortion, { lang })})`
-                    : `বাকি খরচের অংশ (${formatTaka(remExpPortion, { lang })})-এর চেয়ে বেশি দেওয়া যাবে না`}
-                </p>
-              )}
-
-              {validDiscount > 0 && !discountExceedsExpense && (
-                <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                  {isEn
-                    ? `Remaining ${formatTaka(maxRemaining, { lang })} − Discount ${formatTaka(validDiscount, { lang })} = You pay ${formatTaka(payWithDiscountAmount, { lang })}`
-                    : `বাকি ${formatTaka(maxRemaining, { lang })} − ছাড় ${formatTaka(validDiscount, { lang })} = আপনি দেবেন ${formatTaka(payWithDiscountAmount, { lang })}`}
-                </p>
-              )}
             </div>
-          )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder={discountMode === 'percent' ? 'e.g. 10' : 'e.g. 50'}
+                value={discountStr}
+                onChange={(e) => {
+                  setDiscountStr(e.target.value);
+                  setError('');
+                }}
+                className="flex-1 min-w-[110px] min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#121018] border border-emerald-500/30 text-sm font-bold text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-emerald-500 tabular-nums"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (discountExceedsRemaining) {
+                    setError(
+                      isEn
+                        ? `Discount (${formatTaka(rawDiscountAmount, { lang })}) cannot exceed remaining due ${formatTaka(maxRemaining, { lang })}`
+                        : `ছাড় (${formatTaka(rawDiscountAmount, { lang })}) বাকি ${formatTaka(maxRemaining, { lang })}-এর বেশি হতে পারবে না`
+                    );
+                    return;
+                  }
+                  setAmountStr(String(payWithDiscountAmount));
+                  setError('');
+                }}
+                className="px-3 min-h-[40px] text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/40 hover:bg-emerald-200 dark:hover:bg-emerald-900/60 rounded-xl transition-colors whitespace-nowrap"
+              >
+                {isEn ? 'Full settle with discount' : 'ছাড় সহ ফুল সেটেল'}
+              </button>
+            </div>
+
+            <input
+              type="text"
+              placeholder={
+                isEn ? 'Discount note (optional, e.g. Store waiver)' : 'ছাড়ের নোট (ঐচ্ছিক, যেমন: দোকান মওকুফ)'
+              }
+              value={discountNoteStr}
+              onChange={(e) => setDiscountNoteStr(e.target.value)}
+              className="w-full min-h-[38px] px-3 rounded-xl bg-white/90 dark:bg-[#121018] border border-emerald-500/20 text-xs text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+
+            {discountExceedsRemaining && (
+              <p className="text-[11px] font-semibold text-red-600 dark:text-red-400 tabular-nums">
+                {isEn
+                  ? `Cannot exceed remaining due (${formatTaka(maxRemaining, { lang })})`
+                  : `বাকি পাওনা (${formatTaka(maxRemaining, { lang })})-এর চেয়ে বেশি দেওয়া যাবে না`}
+              </p>
+            )}
+
+            {(validDiscount > 0 || clampedAmt > 0) && !discountExceedsRemaining && (
+              <div className="rounded-xl bg-white/75 dark:bg-[#121018]/75 border border-emerald-500/20 px-2.5 py-2 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 tabular-nums space-y-0.5">
+                <p>
+                  {isEn
+                    ? `Due ${formatTaka(maxRemaining, { lang })} → Paying ${formatTaka(clampedAmt, { lang })} + Discount ${formatTaka(validDiscount, { lang })} = Cleared ${formatTaka(liveClearedTotal, { lang })}`
+                    : `বাকি ${formatTaka(maxRemaining, { lang })} → পরিশোধ ${formatTaka(clampedAmt, { lang })} + ছাড় ${formatTaka(validDiscount, { lang })} = সমন্বয় ${formatTaka(liveClearedTotal, { lang })}`}
+                </p>
+                <p className="text-[10px] text-[#5B6270] dark:text-[#9CA3AF]">
+                  {isEn
+                    ? `Remaining due after this: ${formatTaka(liveRemainingDue, { lang })}`
+                    : `এরপর বাকি থাকবে: ${formatTaka(liveRemainingDue, { lang })}`}
+                </p>
+              </div>
+            )}
+          </div>
 
           {clampedAmt > 0 && (
             <>
@@ -703,7 +717,13 @@ interface LoanExpenseDetailModalProps {
   onUpdateSingleSettlement?: (
     debtTxId: string,
     settlementId: string,
-    updates: { amount: number; discountAmount?: number; account: CashOrReserveAccountId; date: string }
+    updates: {
+      amount: number;
+      discountAmount?: number;
+      discountNote?: string;
+      account: CashOrReserveAccountId;
+      date: string;
+    }
   ) => void;
 }
 
@@ -726,6 +746,7 @@ export const LoanExpenseDetailModal: React.FC<LoanExpenseDetailModalProps> = ({
   const [editingSt, setEditingSt] = useState<DebtSettlement | null>(null);
   const [editStAmt, setEditStAmt] = useState('');
   const [editStDiscount, setEditStDiscount] = useState('');
+  const [editStDiscountNote, setEditStDiscountNote] = useState('');
   const [editStAcc, setEditStAcc] = useState<CashOrReserveAccountId>('cash');
   const [editStDate, setEditStDate] = useState('');
   const [editStError, setEditStError] = useState('');
@@ -1020,17 +1041,19 @@ export const LoanExpenseDetailModal: React.FC<LoanExpenseDetailModalProps> = ({
                             <div className="min-w-0">
                               <p className="font-semibold text-[#1F2430] dark:text-[#F1EEF5] truncate">
                                 {groupTotal > 0
-                                  ? `${formatTaka(groupTotal, { lang })} = ${formatDebtSplitSummary(breakdown, lang)}`
+                                  ? `${isEn ? 'Paid' : 'শোধ'} ${formatTaka(groupTotal, { lang })} = ${formatDebtSplitSummary(breakdown, lang)}`
                                   : `${formatTaka(groupDiscount, { lang })} ${isEn ? 'Discount' : 'ছাড়'}`}
                               </p>
-                              <p className="text-[11px] text-[#7A8190] dark:text-[#9CA3AF]">
-                                {formatBengaliDate(st.date, false, lang)}
-                                {groupTotal > 0 && groupDiscount > 0
-                                  ? isEn
-                                    ? ` · Discount: ${formatTaka(groupDiscount, { lang })}`
-                                    : ` · ছাড়: ${formatTaka(groupDiscount, { lang })}`
-                                  : ''}
-                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#7A8190] dark:text-[#9CA3AF] mt-0.5">
+                                <span>{formatBengaliDate(st.date, false, lang)}</span>
+                                {groupDiscount > 0 && (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                                    {isEn
+                                      ? `Discount ${formatTaka(groupDiscount, { lang })}`
+                                      : `ছাড় ${formatTaka(groupDiscount, { lang })}`}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </button>
                           {(onUndoSettlementBatch || onUndoSettlement) && (
@@ -1061,9 +1084,10 @@ export const LoanExpenseDetailModal: React.FC<LoanExpenseDetailModalProps> = ({
                                   {getAccountLabel(part.account, lang)}
                                   {part.discountAmount && part.discountAmount > 0
                                     ? isEn
-                                      ? ` (+ Discount ${formatTaka(part.discountAmount, { lang })})`
-                                      : ` (+ ছাড় ${formatTaka(part.discountAmount, { lang })})`
+                                      ? ` · Discount ${formatTaka(part.discountAmount, { lang })}`
+                                      : ` · ছাড় ${formatTaka(part.discountAmount, { lang })}`
                                     : ''}
+                                  {part.discountNote ? ` (${part.discountNote})` : ''}
                                 </span>
                                 <span className="font-bold text-[#1F2430] dark:text-[#F1EEF5]">
                                   {formatTaka(part.amount, { lang })}
@@ -1076,29 +1100,32 @@ export const LoanExpenseDetailModal: React.FC<LoanExpenseDetailModalProps> = ({
                     );
                   }
 
-                  const expPaid =
-                    typeof st.expensePortionPaid === 'number'
-                      ? st.expensePortionPaid
-                      : st.linkedExpenseId
-                        ? st.amount
-                        : 0;
+                  const stDisc = Number(st.discountAmount) || 0;
                   return (
                     <div
                       key={st.id}
                       className="flex items-center justify-between gap-2 text-xs bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] rounded-xl px-3 py-2"
                     >
                       <div className="min-w-0 tabular-nums">
-                        <p className="font-semibold text-[#1F2430] dark:text-[#F1EEF5]">
-                          {st.amount > 0
-                            ? `${formatTaka(st.amount, { lang })} · ${getAccountLabel(st.account, lang)}`
-                            : `${formatTaka(st.discountAmount || 0, { lang })} ${isEn ? 'Discount' : 'ছাড়'}`}
-                        </p>
-                        <p className="text-[11px] text-[#7A8190] dark:text-[#9CA3AF]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-semibold text-[#1F2430] dark:text-[#F1EEF5]">
+                            {st.amount > 0
+                              ? `${isEn ? 'Paid' : 'শোধ'} ${formatTaka(st.amount, { lang })} · ${getAccountLabel(st.account, lang)}`
+                              : isEn
+                                ? 'Pure waiver (৳0 cash)'
+                                : 'শুধু ছাড় (৳০ নগদ)'}
+                          </p>
+                          {stDisc > 0 && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                              {isEn
+                                ? `Discount ${formatTaka(stDisc, { lang })}`
+                                : `ছাড় ${formatTaka(stDisc, { lang })}`}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-[#7A8190] dark:text-[#9CA3AF] mt-0.5">
                           {formatBengaliDate(st.date, false, lang)}
-                          {st.amount > 0 && st.discountAmount && st.discountAmount > 0 &&
-                            (isEn
-                              ? ` · Discount: ${formatTaka(st.discountAmount, { lang })}`
-                              : ` · ছাড়: ${formatTaka(st.discountAmount, { lang })}`)}
+                          {st.discountNote ? ` · ${st.discountNote}` : ''}
                         </p>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
@@ -1112,6 +1139,7 @@ export const LoanExpenseDetailModal: React.FC<LoanExpenseDetailModalProps> = ({
                                 setEditingSt(st);
                                 setEditStAmt(String(st.amount));
                                 setEditStDiscount(st.discountAmount ? String(st.discountAmount) : '');
+                                setEditStDiscountNote(st.discountNote || '');
                                 setEditStAcc(st.account);
                                 setEditStDate(st.date);
                                 setEditStError('');
@@ -1183,6 +1211,7 @@ export const LoanExpenseDetailModal: React.FC<LoanExpenseDetailModalProps> = ({
                       setEditStDiscount(
                         target.st.discountAmount ? String(target.st.discountAmount) : ''
                       );
+                      setEditStDiscountNote(target.st.discountNote || '');
                       setEditStAcc(target.st.account);
                       setEditStDate(target.st.date);
                       setEditStError('');
@@ -1201,10 +1230,10 @@ export const LoanExpenseDetailModal: React.FC<LoanExpenseDetailModalProps> = ({
               <p className="text-xs font-bold text-[#E2136E] dark:text-[#FF4D94]">
                 {isEn ? 'Edit Settlement Payment' : 'পরিশোধ সম্পাদনা'}
               </p>
-              <div className={`grid ${isStoreCredit ? 'grid-cols-3' : 'grid-cols-2'} gap-2`}>
+              <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="block text-[10px] font-medium text-[#7A8190] dark:text-[#9CA3AF] mb-0.5">
-                    {isEn ? 'Amount (৳)' : 'পরিমাণ (৳)'}
+                    {isEn ? 'Paid (৳)' : 'পরিশোধ (৳)'}
                   </label>
                   <input
                     type="text"
@@ -1217,24 +1246,22 @@ export const LoanExpenseDetailModal: React.FC<LoanExpenseDetailModalProps> = ({
                     className="w-full min-h-[38px] px-2.5 rounded-lg bg-white dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-xs font-bold tabular-nums"
                   />
                 </div>
-                {isStoreCredit && (
-                  <div>
-                    <label className="block text-[10px] font-medium text-emerald-700 dark:text-emerald-400 mb-0.5">
-                      {isEn ? 'Discount (৳)' : 'ছাড় (৳)'}
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={editStDiscount}
-                      onChange={(e) => {
-                        setEditStDiscount(e.target.value);
-                        setEditStError('');
-                      }}
-                      placeholder="0"
-                      className="w-full min-h-[38px] px-2.5 rounded-lg bg-white dark:bg-[#121018] border border-emerald-500/30 text-xs font-bold tabular-nums"
-                    />
-                  </div>
-                )}
+                <div>
+                  <label className="block text-[10px] font-medium text-emerald-700 dark:text-emerald-400 mb-0.5">
+                    {isEn ? 'Discount (৳)' : 'ছাড় (৳)'}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={editStDiscount}
+                    onChange={(e) => {
+                      setEditStDiscount(e.target.value);
+                      setEditStError('');
+                    }}
+                    placeholder="0"
+                    className="w-full min-h-[38px] px-2.5 rounded-lg bg-white dark:bg-[#121018] border border-emerald-500/30 text-xs font-bold tabular-nums"
+                  />
+                </div>
                 <div>
                   <label className="block text-[10px] font-medium text-[#7A8190] dark:text-[#9CA3AF] mb-0.5">
                     {isEn ? 'Date' : 'তারিখ'}
@@ -1250,6 +1277,15 @@ export const LoanExpenseDetailModal: React.FC<LoanExpenseDetailModalProps> = ({
                   />
                 </div>
               </div>
+              <input
+                type="text"
+                value={editStDiscountNote}
+                onChange={(e) => setEditStDiscountNote(e.target.value)}
+                placeholder={
+                  isEn ? 'Discount note (optional)' : 'ছাড়ের নোট (ঐচ্ছিক)'
+                }
+                className="w-full min-h-[36px] px-2.5 rounded-lg bg-white dark:bg-[#121018] border border-emerald-500/20 text-xs"
+              />
               <select
                 value={editStAcc}
                 onChange={(e) => setEditStAcc(e.target.value as CashOrReserveAccountId)}
@@ -1283,7 +1319,7 @@ export const LoanExpenseDetailModal: React.FC<LoanExpenseDetailModalProps> = ({
                   onClick={() => {
                     const amt = editStAmt.trim() === '' ? 0 : parseNumericInput(editStAmt);
                     const discRaw =
-                      isStoreCredit && editStDiscount.trim() !== ''
+                      editStDiscount.trim() !== ''
                         ? parseNumericInput(editStDiscount)
                         : 0;
                     if (!Number.isFinite(amt) || amt < 0) {
@@ -1295,7 +1331,7 @@ export const LoanExpenseDetailModal: React.FC<LoanExpenseDetailModalProps> = ({
                       return;
                     }
                     const cleanAmt = roundMoney(amt);
-                    const cleanDisc = isStoreCredit ? roundMoney(discRaw) : 0;
+                    const cleanDisc = roundMoney(discRaw);
                     if (cleanAmt <= 0 && cleanDisc <= 0) {
                       setEditStError(
                         isEn ? 'Enter an amount or discount' : 'পরিমাণ অথবা ছাড় দিন'
@@ -1319,37 +1355,15 @@ export const LoanExpenseDetailModal: React.FC<LoanExpenseDetailModalProps> = ({
                     if (cleanAmt + cleanDisc > maxTotalForThis + 0.001) {
                       setEditStError(
                         isEn
-                          ? `Amount + discount cannot exceed ${formatTaka(maxTotalForThis, { lang })}`
-                          : `পরিমাণ ও ছাড় মিলিয়ে ${formatTaka(maxTotalForThis, { lang })}-এর বেশি হতে পারবে না`
+                          ? `Paid + discount cannot exceed ${formatTaka(maxTotalForThis, { lang })}`
+                          : `পরিশোধ ও ছাড় মিলিয়ে ${formatTaka(maxTotalForThis, { lang })}-এর বেশি হতে পারবে না`
                       );
                       return;
                     }
-                    if (isStoreCredit && cleanDisc > 0) {
-                      const totalExpPortion = getDebtTxExpensePortion(tx);
-                      const expUsedByOthers = roundMoney(
-                        others.reduce((s, o) => {
-                          const ep =
-                            typeof o.expensePortionPaid === 'number'
-                              ? o.expensePortionPaid
-                              : o.linkedExpenseId
-                                ? o.amount
-                                : 0;
-                          return s + ep + (o.discountAmount || 0);
-                        }, 0)
-                      );
-                      const maxExpAvail = Math.max(0, roundMoney(totalExpPortion - expUsedByOthers));
-                      if (cleanDisc > maxExpAvail + 0.001) {
-                        setEditStError(
-                          isEn
-                            ? `Discount cannot exceed remaining expense portion (${formatTaka(maxExpAvail, { lang })})`
-                            : `ছাড় বাকি খরচের অংশ (${formatTaka(maxExpAvail, { lang })})-এর বেশি হতে পারবে না`
-                        );
-                        return;
-                      }
-                    }
                     onUpdateSingleSettlement(tx.id, editingSt.id, {
                       amount: cleanAmt,
-                      discountAmount: isStoreCredit && cleanDisc > 0 ? cleanDisc : undefined,
+                      discountAmount: cleanDisc,
+                      discountNote: cleanDisc > 0 ? editStDiscountNote.trim() : '',
                       account: editStAcc,
                       date: editStDate,
                     });

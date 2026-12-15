@@ -119,23 +119,31 @@ interface DebtsViewProps {
     params: {
       amount: number;
       discountAmount?: number;
+      discountNote?: string;
       account: CashOrReserveAccountId;
       date: string;
       paymentParts?: DebtPaymentSplitPart[];
     }
   ) => SettlementReceiptSummary | null | void;
   onSmartSettleBatch: (params: {
-    allocations: { debtTxId: string; amount: number; discountAmount?: number }[];
+    allocations: { debtTxId: string; amount: number; discountAmount?: number; discountNote?: string }[];
     account: CashOrReserveAccountId;
     date: string;
     paymentParts?: DebtPaymentSplitPart[];
+    discountNote?: string;
   }) => SettlementReceiptSummary | null;
   onUndoDebtSettlement: (debtTxId: string, settlementId: string) => void;
   onUndoSettlementBatch: (batchId: string) => void;
   onUpdateSingleSettlement: (
     debtTxId: string,
     settlementId: string,
-    updates: { amount: number; discountAmount?: number; account: CashOrReserveAccountId; date: string }
+    updates: {
+      amount: number;
+      discountAmount?: number;
+      discountNote?: string;
+      account: CashOrReserveAccountId;
+      date: string;
+    }
   ) => void;
   onReceiveBazarExtraDebt: (
     debtTxId: string,
@@ -225,6 +233,8 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
   const [txFriendId, setTxFriendId] = useState('');
   const [txType, setTxType] = useState<DebtTransactionType>('gave');
   const [txAmount, setTxAmount] = useState('');
+  const [txDiscount, setTxDiscount] = useState('');
+  const [txDiscountNote, setTxDiscountNote] = useState('');
   const [txAccount, setTxAccount] = useState<CashOrReserveAccountId>(
     data.settings.lastUsedAccount
   );
@@ -287,6 +297,8 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
     setTxSplitEnabled(false);
     setTxSplitParts(createInitialDebtSplitParts(data.settings.lastUsedAccount || 'cash'));
     setFriendError('');
+    setTxDiscount('');
+    setTxDiscountNote('');
     setTxError('');
     setSplitError('');
     setReceiveAmtStr('');
@@ -464,6 +476,8 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
     setTxFriendId(friendId);
     setTxType(presetType);
     setTxAmount(presetAmount ? String(presetAmount) : '');
+    setTxDiscount('');
+    setTxDiscountNote('');
     setTxAccount(defAcc);
     setTxDate(today);
     setTxNote('');
@@ -491,6 +505,8 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
     setTxFriendId(tx.friendId);
     setTxType(tx.type);
     setTxAmount(String(tx.amount));
+    setTxDiscount(tx.type === 'repayment_paid' && tx.discountAmount ? String(tx.discountAmount) : '');
+    setTxDiscountNote(tx.type === 'repayment_paid' && tx.discountNote ? tx.discountNote : '');
     setTxAccount(defAcc);
     setTxDate(tx.date);
     setTxNote(tx.note || '');
@@ -505,6 +521,10 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
     const ordered = [...groupTxs].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
     const first = ordered[0];
     const totalAmt = roundMoney(ordered.reduce((s, m) => s + (Number(m.amount) || 0), 0));
+    const totalDisc = roundMoney(
+      ordered.reduce((s, m) => s + (Number(m.discountAmount) || 0), 0)
+    );
+    const firstDiscNote = ordered.find((m) => m.discountNote?.trim())?.discountNote?.trim() || '';
     const summarizedParts = summarizePartsByAccount(
       ordered.map((m) => ({ account: m.account || 'cash', amount: m.amount }))
     );
@@ -516,6 +536,8 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
     setTxFriendId(first.friendId);
     setTxType(first.type);
     setTxAmount(String(totalAmt));
+    setTxDiscount(first.type === 'repayment_paid' && totalDisc > 0 ? String(totalDisc) : '');
+    setTxDiscountNote(first.type === 'repayment_paid' ? firstDiscNote : '');
     setTxAccount(first.account || data.settings.lastUsedAccount || 'cash');
     setTxDate(first.date);
     setTxNote(first.note || '');
@@ -557,12 +579,49 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
   };
 
   const parsedTxAmount = parseNumericInput(txAmount);
+  const parsedTxDiscount = parseNumericInput(txDiscount);
+  const txCashAmt =
+    txAmount.trim() === ''
+      ? 0
+      : Number.isFinite(parsedTxAmount) && parsedTxAmount >= 0
+        ? roundMoney(parsedTxAmount)
+        : 0;
+  const txDiscAmt =
+    txType === 'repayment_paid'
+      ? txDiscount.trim() === ''
+        ? 0
+        : Number.isFinite(parsedTxDiscount) && parsedTxDiscount >= 0
+          ? roundMoney(parsedTxDiscount)
+          : 0
+      : 0;
+  const txClearedTotal = roundMoney(txCashAmt + txDiscAmt);
+  const selectedTxFriendSummary = useMemo(
+    () => friendSummaries.find((s) => s.friend.id === txFriendId) || null,
+    [friendSummaries, txFriendId]
+  );
+  const txFriendOwedDue = useMemo(() => {
+    if (!selectedTxFriendSummary) return 0;
+    let baseNet = selectedTxFriendSummary.net;
+    const prevTxs = editingSplitGroup ? editingSplitGroup.txs : editingTx ? [editingTx] : [];
+    for (const old of prevTxs) {
+      if (old.friendId !== txFriendId || old.isLoanExpense || old.isBazarExtra) continue;
+      if (old.type === 'gave') baseNet = roundMoney(baseNet - old.amount);
+      else if (old.type === 'repayment_paid')
+        baseNet = roundMoney(baseNet - old.amount - (old.discountAmount || 0));
+      else baseNet = roundMoney(baseNet + old.amount);
+    }
+    return baseNet < 0 ? roundMoney(Math.abs(baseNet)) : 0;
+  }, [selectedTxFriendSummary, editingSplitGroup, editingTx, txFriendId]);
+
   const canSplitTx =
-    txType === 'repayment_paid' ||
+    (txType === 'repayment_paid' && txCashAmt > 0) ||
     txType === 'repayment_received' ||
-    Boolean(editingSplitGroup);
+    (Boolean(editingSplitGroup) && (txType !== 'repayment_paid' || txCashAmt > 0));
   const isTxSplitActive = canSplitTx && txSplitEnabled;
-  const txSplitValidation = computeDebtSplitValidation(txSplitParts, parsedTxAmount);
+  const txSplitValidation = computeDebtSplitValidation(
+    txSplitParts,
+    txType === 'repayment_paid' ? txCashAmt : parsedTxAmount
+  );
 
   const txExtraAvailableByAccount = useMemo<Partial<Record<CashOrReserveAccountId, number>>>(() => {
     const map: Partial<Record<CashOrReserveAccountId, number>> = {};
@@ -581,18 +640,18 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
   );
   const txDeductionExceeds =
     !isTxSplitActive &&
-    (txType === 'gave' || txType === 'repayment_paid') &&
-    Number.isFinite(parsedTxAmount) &&
-    parsedTxAmount > 0 &&
-    parsedTxAmount > availableTxBalance;
+    (txType === 'gave' || (txType === 'repayment_paid' && txCashAmt > 0)) &&
+    txCashAmt > 0 &&
+    txCashAmt > availableTxBalance;
 
   const handleToggleTxSplit = (next: boolean) => {
     setTxSplitEnabled(next);
     setTxError('');
     if (next) {
+      const effectiveAmt = txType === 'repayment_paid' ? txCashAmt : parsedTxAmount;
       const amtStr =
-        Number.isFinite(parsedTxAmount) && parsedTxAmount > 0
-          ? String(roundMoney(parsedTxAmount))
+        Number.isFinite(effectiveAmt) && effectiveAmt > 0
+          ? String(roundMoney(effectiveAmt))
           : '';
       setTxSplitParts([
         {
@@ -610,7 +669,40 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
       setTxError(isEn ? 'Select a friend' : 'বন্ধু নির্বাচন করুন');
       return;
     }
-    if (!Number.isFinite(parsedTxAmount) || parsedTxAmount <= 0) {
+    if (txType === 'repayment_paid') {
+      if (txAmount.trim() !== '' && (!Number.isFinite(parsedTxAmount) || parsedTxAmount < 0)) {
+        setTxError(
+          isEn
+            ? 'Enter a valid paid amount (0 or more)'
+            : 'সঠিক পরিশোধের পরিমাণ লিখুন (০ বা বেশি)'
+        );
+        return;
+      }
+      if (txDiscount.trim() !== '' && (!Number.isFinite(parsedTxDiscount) || parsedTxDiscount < 0)) {
+        setTxError(
+          isEn
+            ? 'Discount cannot be negative'
+            : 'ছাড়ের পরিমাণ ঋণাত্মক হতে পারবে না'
+        );
+        return;
+      }
+      if (txCashAmt <= 0 && txDiscAmt <= 0) {
+        setTxError(
+          isEn
+            ? 'Enter a paid amount or discount'
+            : 'পরিশোধের পরিমাণ অথবা ছাড় লিখুন'
+        );
+        return;
+      }
+      if (txFriendOwedDue > 0 && txClearedTotal > txFriendOwedDue + 0.001) {
+        setTxError(
+          isEn
+            ? `Paid + Discount (${formatTaka(txClearedTotal, { lang })}) cannot exceed due ${formatTaka(txFriendOwedDue, { lang })}`
+            : `পরিশোধ + ছাড় (${formatTaka(txClearedTotal, { lang })}) মোট দেনা ${formatTaka(txFriendOwedDue, { lang })}-এর বেশি হতে পারবে না`
+        );
+        return;
+      }
+    } else if (!Number.isFinite(parsedTxAmount) || parsedTxAmount <= 0) {
       setTxError(isEn ? 'Enter a valid positive amount' : 'সঠিক ধনাত্মক টাকার পরিমাণ লিখুন');
       return;
     }
@@ -627,13 +719,23 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
       return;
     }
 
+    const cleanDiscNote =
+      txType === 'repayment_paid' && txDiscAmt > 0 && txDiscountNote.trim()
+        ? txDiscountNote.trim()
+        : undefined;
     const payload: Omit<DebtTransaction, 'id' | 'createdAt' | 'linkedExpenseId' | 'linkedIncomeId'> = {
       friendId: txFriendId,
       type: txType,
-      amount: Math.round(parsedTxAmount * 100) / 100,
+      amount: txType === 'repayment_paid' ? txCashAmt : Math.round(parsedTxAmount * 100) / 100,
       account: isTxSplitActive ? txSplitValidation.parsedParts[0].account : txAccount,
       date: txDate,
       note: txNote.trim(),
+      ...(txType === 'repayment_paid' && txDiscAmt > 0
+        ? {
+            discountAmount: txDiscAmt,
+            ...(cleanDiscNote ? { discountNote: cleanDiscNote } : {}),
+          }
+        : {}),
     };
 
     onSaveDebtTransaction(
@@ -1111,39 +1213,51 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                     key={st.id}
                     className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 bg-[#F6F6F8] dark:bg-[#121018] rounded-lg px-2.5 py-1.5"
                   >
-                    <span className="truncate tabular-nums">
-                      {st.amount > 0 ? (
-                        <>
-                          {formatBengaliDate(st.date, false, lang)} · {getAccountLabel(st.account, lang)} ·{' '}
-                          <strong className="text-slate-900 dark:text-slate-100">
-                            {formatTaka(st.amount, { lang })}
-                          </strong>
-                          {!tx.isSplitExpenseDebt &&
-                            expPaid !== st.amount &&
-                            (isEn
-                              ? ` (Exp ${formatTaka(expPaid, { lang })})`
-                              : ` (খরচ ${formatTaka(expPaid, { lang })})`)}
-                          {stDisc > 0 && (
-                            <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                              {' '}
-                              ·{' '}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums">
+                        {st.amount > 0 ? (
+                          <>
+                            <span>
+                              {formatBengaliDate(st.date, false, lang)} · {getAccountLabel(st.account, lang)} ·{' '}
+                              <strong className="text-slate-900 dark:text-slate-100">
+                                {isEn
+                                  ? `Paid ${formatTaka(st.amount, { lang })}`
+                                  : `শোধ ${formatTaka(st.amount, { lang })}`}
+                              </strong>
+                            </span>
+                            {!tx.isSplitExpenseDebt && expPaid !== st.amount && (
+                              <span>
+                                {isEn
+                                  ? `(Exp ${formatTaka(expPaid, { lang })})`
+                                  : `(খরচ ${formatTaka(expPaid, { lang })})`}
+                              </span>
+                            )}
+                            {stDisc > 0 && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                                {isEn
+                                  ? `Discount ${formatTaka(stDisc, { lang })}`
+                                  : `ছাড় ${formatTaka(stDisc, { lang })}`}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <span>{formatBengaliDate(st.date, false, lang)} ·</span>
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
                               {isEn
                                 ? `Discount ${formatTaka(stDisc, { lang })}`
                                 : `ছাড় ${formatTaka(stDisc, { lang })}`}
                             </span>
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          {formatBengaliDate(st.date, false, lang)} ·{' '}
-                          <strong className="text-emerald-700 dark:text-emerald-400">
-                            {isEn
-                              ? `Discount ${formatTaka(stDisc, { lang })}`
-                              : `ছাড় ${formatTaka(stDisc, { lang })}`}
-                          </strong>
-                        </>
+                            <span>{isEn ? '(৳0 cash)' : '(৳০ নগদ)'}</span>
+                          </>
+                        )}
+                      </div>
+                      {stDisc > 0 && st.discountNote && (
+                        <p className="text-[10.5px] text-emerald-700 dark:text-emerald-400 truncate mt-0.5">
+                          {st.discountNote}
+                        </p>
                       )}
-                    </span>
+                    </div>
                     <button
                       type="button"
                       onClick={() => onUndoDebtSettlement(tx.id, st.id)}
@@ -1993,10 +2107,26 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                                       </p>
                                       <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                                         {txTypeLabel(row.type)} ·{' '}
-                                        {formatTaka(row.totalAmount, { lang })} ={' '}
-                                        {formatDebtSplitSummary(row.parts, lang)} ·{' '}
+                                        {isEn
+                                          ? `Paid ${formatTaka(row.totalAmount, { lang })}`
+                                          : `শোধ ${formatTaka(row.totalAmount, { lang })}`}{' '}
+                                        = {formatDebtSplitSummary(row.parts, lang)} ·{' '}
                                         {formatBengaliDate(row.date, true, lang)}
                                       </p>
+                                      {(row.totalDiscount || 0) > 0 && (
+                                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5 tabular-nums">
+                                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                                            {isEn
+                                              ? `Discount ${formatTaka(row.totalDiscount || 0, { lang })}`
+                                              : `ছাড় ${formatTaka(row.totalDiscount || 0, { lang })}`}
+                                          </span>
+                                          {row.discountNote && (
+                                            <span className="text-[11px] text-emerald-700 dark:text-emerald-400 truncate">
+                                              {row.discountNote}
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
                                     </div>
                                   </button>
                                   <div className="flex items-center gap-1 shrink-0">
@@ -2054,16 +2184,47 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                             return renderBazarExtraTxRow(tx);
                           }
                           const isPositive = tx.type === 'gave' || tx.type === 'repayment_paid';
+                          const txDisc = tx.type === 'repayment_paid' ? Number(tx.discountAmount) || 0 : 0;
                           return (
                             <div key={tx.id} className="py-2.5 flex items-center justify-between gap-2">
                               <div className="min-w-0">
                                 <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                                   {tx.note || txTypeLabel(tx.type)}
                                 </p>
-                                <p className="text-xs text-slate-500 dark:text-slate-400">
-                                  {txTypeLabel(tx.type)} · {getAccountLabel(tx.account || 'cash', lang)} ·{' '}
+                                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                  {txTypeLabel(tx.type)} ·{' '}
+                                  {tx.type === 'repayment_paid' && tx.amount === 0 && txDisc > 0
+                                    ? isEn
+                                      ? 'Pure waiver (৳0 cash)'
+                                      : 'সম্পূর্ণ ছাড় (৳০ নগদ)'
+                                    : `${getAccountLabel(tx.account || 'cash', lang)} · ${
+                                        txDisc > 0
+                                          ? isEn
+                                            ? `Paid ${formatTaka(tx.amount, { lang })}`
+                                            : `শোধ ${formatTaka(tx.amount, { lang })}`
+                                          : ''
+                                      }`}{' '}
+                                  {tx.type === 'repayment_paid' && tx.amount === 0 && txDisc > 0
+                                    ? ''
+                                    : txDisc > 0
+                                      ? '· '
+                                      : ''}
                                   {formatBengaliDate(tx.date, true, lang)}
                                 </p>
+                                {txDisc > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1.5 mt-0.5 tabular-nums">
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                                      {isEn
+                                        ? `Discount ${formatTaka(txDisc, { lang })}`
+                                        : `ছাড় ${formatTaka(txDisc, { lang })}`}
+                                    </span>
+                                    {tx.discountNote && (
+                                      <span className="text-[11px] text-emerald-700 dark:text-emerald-400 truncate">
+                                        {tx.discountNote}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
                                 <span
@@ -2073,7 +2234,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                                       : 'text-[#E8590C] dark:text-[#FB923C]'
                                   }`}
                                 >
-                                  {formatTaka(tx.amount, { lang })}
+                                  {formatTaka(tx.amount > 0 ? tx.amount : txDisc, { lang })}
                                 </span>
                                 <button
                                   type="button"
@@ -2687,9 +2848,13 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
               {(txType === 'repayment_paid' || txType === 'repayment_received') && (
                 <p className="text-xs rounded-xl bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] px-3 py-2 text-[#7A8190] dark:text-slate-300">
                   {txType === 'repayment_paid'
-                    ? isEn
-                      ? 'Automatically saved as a “Debt Repayment” expense in your daily expenses and reports.'
-                      : 'স্বয়ংক্রিয়ভাবে “দেনা পরিশোধ” ক্যাটাগরিতে খরচ হিসেবে দৈনিক খরচ ও রিপোর্টে যুক্ত হবে।'
+                    ? txCashAmt === 0 && txDiscAmt > 0
+                      ? isEn
+                        ? 'Pure waiver/discount — clears what you owe with ৳0 cash movement and no expense recorded.'
+                        : 'শুধুমাত্র ছাড় — কোনো নগদ টাকা বা খরচ ছাড়াই আপনার দেনা কমে যাবে।'
+                      : isEn
+                        ? 'Automatically saved as a “Debt Repayment” expense in your daily expenses and reports.'
+                        : 'স্বয়ংক্রিয়ভাবে “দেনা পরিশোধ” ক্যাটাগরিতে খরচ হিসেবে দৈনিক খরচ ও রিপোর্টে যুক্ত হবে।'
                     : isEn
                       ? 'Automatically added as “Debt Return” income to the selected account.'
                       : 'স্বয়ংক্রিয়ভাবে “দেনা ফেরত” আয় হিসেবে নির্বাচিত অ্যাকাউন্টে যুক্ত হবে।'}
@@ -2699,13 +2864,19 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-[#7A8190] dark:text-slate-400 mb-1">
-                    {isEn ? 'Amount (৳)' : 'পরিমাণ (৳)'}
+                    {txType === 'repayment_paid'
+                      ? isEn
+                        ? 'Paid Amount (৳)'
+                        : 'পরিশোধের পরিমাণ (৳)'
+                      : isEn
+                        ? 'Amount (৳)'
+                        : 'পরিমাণ (৳)'}
                   </label>
                   <input
                     type="text"
                     inputMode="decimal"
                     autoFocus
-                    placeholder={isEn ? 'e.g. 500' : 'যেমন: ৫০০'}
+                    placeholder={txType === 'repayment_paid' ? '0' : isEn ? 'e.g. 500' : 'যেমন: ৫০০'}
                     value={txAmount}
                     onChange={(e) => {
                       setTxAmount(e.target.value);
@@ -2727,6 +2898,78 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                 </div>
               </div>
 
+              {txType === 'repayment_paid' && (
+                <div className="rounded-[14px] bg-emerald-500/8 border border-emerald-500/25 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                      {isEn ? 'Discount / ছাড় (Optional)' : 'ছাড় / Discount (ঐচ্ছিক)'}
+                    </span>
+                    {txFriendOwedDue > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const disc = Math.min(txFriendOwedDue, Math.max(0, txDiscAmt));
+                          const payFull = Math.max(0, roundMoney(txFriendOwedDue - disc));
+                          setTxAmount(String(payFull));
+                          setTxError('');
+                        }}
+                        className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600/25 transition-colors"
+                      >
+                        {isEn ? 'Full settle with discount' : 'ছাড় সহ ফুল সেটেল'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#7A8190] dark:text-slate-400 mb-1">
+                        {isEn ? 'Discount (৳)' : 'ছাড় (৳)'}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="0"
+                        value={txDiscount}
+                        onChange={(e) => {
+                          setTxDiscount(e.target.value);
+                          setTxError('');
+                        }}
+                        className="w-full min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-emerald-500/30 text-sm font-bold text-emerald-700 dark:text-emerald-300 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#7A8190] dark:text-slate-400 mb-1">
+                        {isEn ? 'Discount note' : 'ছাড়ের কারণ'}
+                      </label>
+                      <input
+                        type="text"
+                        placeholder={isEn ? 'e.g. Waived' : 'যেমন: মাফ করেছে'}
+                        value={txDiscountNote}
+                        onChange={(e) => setTxDiscountNote(e.target.value)}
+                        className="w-full min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs text-[#1F2430] dark:text-[#F1EEF5]"
+                      />
+                    </div>
+                  </div>
+                  {(txClearedTotal > 0 || txFriendOwedDue > 0) && (
+                    <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 tabular-nums">
+                      {txFriendOwedDue > 0
+                        ? isEn
+                          ? `Due ${formatTaka(txFriendOwedDue, { lang })} → Paying ${formatTaka(txCashAmt, { lang })} + Discount ${formatTaka(txDiscAmt, { lang })} = Cleared ${formatTaka(txClearedTotal, { lang })} · Remaining ${formatTaka(Math.max(0, roundMoney(txFriendOwedDue - txClearedTotal)), { lang })}`
+                          : `বাকি ${formatTaka(txFriendOwedDue, { lang })} → পরিশোধ ${formatTaka(txCashAmt, { lang })} + ছাড় ${formatTaka(txDiscAmt, { lang })} = সমন্বয় ${formatTaka(txClearedTotal, { lang })} · অবশিষ্ট ${formatTaka(Math.max(0, roundMoney(txFriendOwedDue - txClearedTotal)), { lang })}`
+                        : isEn
+                          ? `Paying ${formatTaka(txCashAmt, { lang })} + Discount ${formatTaka(txDiscAmt, { lang })} = Cleared ${formatTaka(txClearedTotal, { lang })}`
+                          : `পরিশোধ ${formatTaka(txCashAmt, { lang })} + ছাড় ${formatTaka(txDiscAmt, { lang })} = সমন্বয় ${formatTaka(txClearedTotal, { lang })}`}
+                    </p>
+                  )}
+                  {txFriendOwedDue > 0 && txClearedTotal > txFriendOwedDue + 0.001 && (
+                    <p className="text-[11px] font-semibold text-[#E8590C] dark:text-[#FB923C]">
+                      {isEn
+                        ? `Paid + Discount exceeds due ${formatTaka(txFriendOwedDue, { lang })}.`
+                        : `পরিশোধ + ছাড় মোট দেনা ${formatTaka(txFriendOwedDue, { lang })}-এর বেশি হয়ে গেছে।`}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {canSplitTx && (
                 <SplitPaymentToggle
                   checked={txSplitEnabled}
@@ -2735,14 +2978,20 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                 />
               )}
 
-              {isTxSplitActive ? (
+              {txType === 'repayment_paid' && txCashAmt === 0 ? (
+                <p className="text-xs rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3 py-2 text-emerald-800 dark:text-emerald-300">
+                  {isEn
+                    ? '৳0 paid — no account balance will change.'
+                    : '৳০ পরিশোধ — কোনো অ্যাকাউন্টের ব্যালেন্স পরিবর্তন হবে না।'}
+                </p>
+              ) : isTxSplitActive ? (
                 <DebtSplitPaymentInput
                   parts={txSplitParts}
                   onChangeParts={(next) => {
                     setTxSplitParts(next);
                     setTxError('');
                   }}
-                  totalAmount={Number.isFinite(parsedTxAmount) ? parsedTxAmount : 0}
+                  totalAmount={txType === 'repayment_paid' ? txCashAmt : Number.isFinite(parsedTxAmount) ? parsedTxAmount : 0}
                   balances={balances}
                   extraAvailableByAccount={txExtraAvailableByAccount}
                   checkBalance={txType === 'repayment_paid' || txType === 'gave'}

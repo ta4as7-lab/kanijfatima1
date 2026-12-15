@@ -335,6 +335,8 @@ export interface CompactDebtPersonTxRow {
   d: string;
   type: string;
   amt: number;
+  disc?: number;
+  dn?: string;
   acc: string;
   rem?: number;
   st?: string;
@@ -384,6 +386,7 @@ export interface DebtsReportPayload {
     activePeople: number;
     extraOpen: number;
     extraResolved: number;
+    discountsReceived?: number;
   };
   people: CompactDebtPersonSummary[];
   extras: CompactFamilyExtraDebtRow[];
@@ -418,10 +421,11 @@ export interface CompactDirectLoanRow {
   acc?: CashAccountId;
   amt: number;
   repaid: number;
+  disc?: number;
   rem: number;
   st: 'open' | 'settled';
   n?: string;
-  pays: { d: string; amt: number; acc: CashOrReserveAccountId; n?: string }[];
+  pays: { d: string; amt: number; disc?: number; dn?: string; acc: CashOrReserveAccountId; n?: string }[];
 }
 
 export interface LoansCreditReportPayload {

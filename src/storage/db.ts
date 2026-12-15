@@ -927,10 +927,26 @@ function normalizeLoadedData(
     transfers: Array.isArray(raw.transfers) ? raw.transfers : [],
     loans: Array.isArray(raw.loans) ? raw.loans : [],
     loanRepayments: Array.isArray(raw.loanRepayments)
-      ? raw.loanRepayments.map((r) => ({
-          ...r,
-          fromAccount: isValidReserveOrCashAccount(r.fromAccount) ? r.fromAccount : 'cash',
-        }))
+      ? raw.loanRepayments.map((r) => {
+          const amt = Math.max(0, Math.round((Number(r.amount) || 0) * 100) / 100);
+          const disc =
+            typeof r.discountAmount === 'number' &&
+            Number.isFinite(r.discountAmount) &&
+            r.discountAmount > 0
+              ? Math.round(r.discountAmount * 100) / 100
+              : undefined;
+          const dNote =
+            typeof r.discountNote === 'string' && r.discountNote.trim()
+              ? r.discountNote.trim()
+              : undefined;
+          return {
+            ...r,
+            amount: amt,
+            ...(disc !== undefined ? { discountAmount: disc } : {}),
+            ...(disc !== undefined && dNote ? { discountNote: dNote } : {}),
+            fromAccount: isValidReserveOrCashAccount(r.fromAccount) ? r.fromAccount : 'cash',
+          };
+        })
       : [],
     months,
     incomes: Array.isArray(raw.incomes)
@@ -1063,8 +1079,22 @@ function normalizeLoadedData(
             : t.isLoanExpense && typeof expPortion === 'number'
               ? Math.max(0, Math.round((t.amount - expPortion) * 100) / 100)
               : undefined;
+          const txDisc =
+            t.type === 'repayment_paid' &&
+            typeof t.discountAmount === 'number' &&
+            Number.isFinite(t.discountAmount) &&
+            t.discountAmount > 0
+              ? Math.round(t.discountAmount * 100) / 100
+              : undefined;
+          const txDiscNote =
+            txDisc !== undefined && typeof t.discountNote === 'string' && t.discountNote.trim()
+              ? t.discountNote.trim()
+              : undefined;
           return {
             ...t,
+            amount: Math.max(0, Math.round((Number(t.amount) || 0) * 100) / 100),
+            ...(txDisc !== undefined ? { discountAmount: txDisc } : {}),
+            ...(txDiscNote ? { discountNote: txDiscNote } : {}),
             account: isValidReserveOrCashAccount(t.account) ? t.account : 'cash',
             isSplitExpenseDebt: isSplitDebt || undefined,
             linkedSplitExpenseId:
@@ -1101,10 +1131,17 @@ function normalizeLoadedData(
                     s.discountAmount > 0
                       ? Math.round(s.discountAmount * 100) / 100
                       : undefined;
+                  const sDiscNote =
+                    disc !== undefined &&
+                    typeof s.discountNote === 'string' &&
+                    s.discountNote.trim()
+                      ? s.discountNote.trim()
+                      : undefined;
                   return {
                     ...s,
                     amount: amt,
                     ...(disc !== undefined ? { discountAmount: disc } : {}),
+                    ...(sDiscNote ? { discountNote: sDiscNote } : {}),
                     account: isValidReserveOrCashAccount(s.account) ? s.account : 'cash',
                     expensePortionPaid: isSplitDebt
                       ? 0

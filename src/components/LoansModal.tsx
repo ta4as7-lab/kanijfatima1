@@ -98,6 +98,8 @@ export const LoansModal: React.FC<LoansModalProps> = ({
   const [repayLoanSummary, setRepayLoanSummary] = useState<LoanSummary | null>(null);
   const [editingRepayment, setEditingRepayment] = useState<LoanRepayment | null>(null);
   const [repayAmount, setRepayAmount] = useState('');
+  const [repayDiscount, setRepayDiscount] = useState('');
+  const [repayDiscountNote, setRepayDiscountNote] = useState('');
   const [repayAccount, setRepayAccount] = useState<CashOrReserveAccountId>(
     data.settings.lastUsedAccount || 'cash'
   );
@@ -141,12 +143,20 @@ export const LoansModal: React.FC<LoansModalProps> = ({
     if (repayment) {
       setEditingRepayment(repayment);
       setRepayAmount(String(repayment.amount));
+      setRepayDiscount(
+        repayment.discountAmount && repayment.discountAmount > 0
+          ? String(repayment.discountAmount)
+          : ''
+      );
+      setRepayDiscountNote(repayment.discountNote || '');
       setRepayAccount(repayment.fromAccount);
       setRepayDate(repayment.date);
       setRepayNote(repayment.note || '');
     } else {
       setEditingRepayment(null);
       setRepayAmount(summary.remaining > 0 ? String(summary.remaining) : '');
+      setRepayDiscount('');
+      setRepayDiscountNote('');
       setRepayAccount(data.settings.lastUsedAccount || 'cash');
       setRepayDate(today);
       setRepayNote('');
@@ -210,21 +220,73 @@ export const LoansModal: React.FC<LoansModalProps> = ({
     setEditingLoan(null);
   };
 
-  const parsedRepayAmount = parseNumericInput(repayAmount);
+  const round2 = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+  const maxRepayDue = repayLoanSummary
+    ? editingRepayment
+      ? round2(
+          repayLoanSummary.remaining +
+            editingRepayment.amount +
+            (editingRepayment.discountAmount || 0)
+        )
+      : round2(repayLoanSummary.remaining)
+    : 0;
+
+  const hasRepayAmtText = repayAmount.trim() !== '';
+  const parsedRepayAmountRaw = hasRepayAmtText ? parseNumericInput(repayAmount) : 0;
+  const repayAmountNegative =
+    hasRepayAmtText && (!Number.isFinite(parsedRepayAmountRaw) || parsedRepayAmountRaw < 0);
+  const repayCashAmt =
+    Number.isFinite(parsedRepayAmountRaw) && parsedRepayAmountRaw >= 0
+      ? round2(parsedRepayAmountRaw)
+      : 0;
+
+  const hasRepayDiscText = repayDiscount.trim() !== '';
+  const parsedRepayDiscRaw = hasRepayDiscText ? parseNumericInput(repayDiscount) : 0;
+  const repayDiscNegative =
+    hasRepayDiscText && (!Number.isFinite(parsedRepayDiscRaw) || parsedRepayDiscRaw < 0);
+  const repayDiscAmt =
+    Number.isFinite(parsedRepayDiscRaw) && parsedRepayDiscRaw >= 0
+      ? round2(parsedRepayDiscRaw)
+      : 0;
+
+  const repayClearedTotal = round2(repayCashAmt + repayDiscAmt);
+  const repayRemainingAfter = Math.max(0, round2(maxRepayDue - repayClearedTotal));
+  const repayExceedsDue =
+    repayLoanSummary !== null && repayClearedTotal > maxRepayDue + 0.001;
+
   const availableForRepay =
     editingRepayment && editingRepayment.fromAccount === repayAccount
       ? balances[repayAccount] + editingRepayment.amount
       : balances[repayAccount];
-  const repayExceedsBalance =
-    Number.isFinite(parsedRepayAmount) &&
-    parsedRepayAmount > 0 &&
-    parsedRepayAmount > availableForRepay;
+  const repayExceedsBalance = repayCashAmt > 0 && repayCashAmt > availableForRepay;
 
   const handleSubmitRepay = (e: React.FormEvent) => {
     e.preventDefault();
     if (!repayLoanSummary) return;
-    if (!Number.isFinite(parsedRepayAmount) || parsedRepayAmount <= 0) {
-      setRepayError(isEn ? 'Enter a valid positive amount' : 'সঠিক ধনাত্মক টাকার পরিমাণ লিখুন');
+    if (repayAmountNegative) {
+      setRepayError(
+        isEn ? 'Paid amount cannot be negative' : 'পরিশোধের পরিমাণ ঋণাত্মক হতে পারবে না'
+      );
+      return;
+    }
+    if (repayDiscNegative) {
+      setRepayError(
+        isEn ? 'Discount cannot be negative' : 'ছাড়ের পরিমাণ ঋণাত্মক হতে পারবে না'
+      );
+      return;
+    }
+    if (repayCashAmt <= 0 && repayDiscAmt <= 0) {
+      setRepayError(
+        isEn ? 'Enter a payment amount or discount' : 'পরিশোধের পরিমাণ বা ছাড় লিখুন'
+      );
+      return;
+    }
+    if (repayClearedTotal > maxRepayDue + 0.001) {
+      setRepayError(
+        isEn
+          ? `Paid + Discount cannot exceed remaining due ${formatTaka(maxRepayDue, { lang })}`
+          : `পরিশোধ এবং ছাড় মিলিয়ে বাকি ${formatTaka(maxRepayDue, { lang })}-এর বেশি হতে পারবে না`
+      );
       return;
     }
     if (!repayDate) {
@@ -235,7 +297,13 @@ export const LoansModal: React.FC<LoansModalProps> = ({
     onSaveLoanRepayment(
       {
         loanId: repayLoanSummary.loan.id,
-        amount: Math.round(parsedRepayAmount * 100) / 100,
+        amount: repayCashAmt,
+        ...(repayDiscAmt > 0
+          ? {
+              discountAmount: repayDiscAmt,
+              ...(repayDiscountNote.trim() ? { discountNote: repayDiscountNote.trim() } : {}),
+            }
+          : {}),
         fromAccount: repayAccount,
         date: repayDate,
         note: repayNote.trim(),
@@ -398,9 +466,19 @@ export const LoansModal: React.FC<LoansModalProps> = ({
             ) : (
               <div className="space-y-2.5">
                 {sortedSummaries.map((summary) => {
-                  const { loan, totalBorrowed, totalRepaid, remaining, repayments, linkedExpenses } =
-                    summary;
-                  const pct = totalBorrowed > 0 ? Math.min(100, (totalRepaid / totalBorrowed) * 100) : 0;
+                  const {
+                    loan,
+                    totalBorrowed,
+                    totalRepaid,
+                    totalDiscount,
+                    remaining,
+                    repayments,
+                    linkedExpenses,
+                  } = summary;
+                  const pct =
+                    totalBorrowed > 0
+                      ? Math.min(100, ((totalRepaid + totalDiscount) / totalBorrowed) * 100)
+                      : 0;
                   const isExpanded = expandedHistoryId === loan.id;
 
                   return (
@@ -410,13 +488,20 @@ export const LoansModal: React.FC<LoansModalProps> = ({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <p className="text-sm font-bold text-[#1F2430] dark:text-[#F1EEF5] truncate">
                               {loan.lenderName}
                             </p>
                             {remaining === 0 && (
                               <span className="px-2 py-0.5 rounded-md bg-[#1FA971]/15 text-[#1FA971] dark:text-[#34D399] text-[10px] font-semibold">
                                 {isEn ? 'Settled' : 'পরিশোধিত'}
+                              </span>
+                            )}
+                            {totalDiscount > 0 && (
+                              <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold tabular-nums">
+                                {isEn
+                                  ? `Discount ${formatTaka(totalDiscount, { lang })}`
+                                  : `ছাড় ${formatTaka(totalDiscount, { lang })}`}
                               </span>
                             )}
                           </div>
@@ -552,46 +637,67 @@ export const LoansModal: React.FC<LoansModalProps> = ({
                               {isEn ? 'No repayments recorded yet.' : 'এখনো কোনো পরিশোধ করা হয়নি।'}
                             </p>
                           ) : (
-                            repayments.map((rep) => (
-                              <div
-                                key={rep.id}
-                                className="flex items-center justify-between gap-2 text-xs py-1"
-                              >
-                                <div className="flex items-center gap-1.5 text-[#1F2430] dark:text-[#F1EEF5] min-w-0">
-                                  <ArrowUpRight className="w-3.5 h-3.5 text-[#1FA971] dark:text-[#34D399] shrink-0" />
-                                  <div className="min-w-0">
-                                    <p className="truncate font-medium">
-                                      {rep.note || (isEn ? 'Repayment' : 'পরিশোধ')} ·{' '}
-                                      {getAccountLabel(rep.fromAccount, lang)}
-                                    </p>
-                                    <p className="text-[10px] text-[#7A8190] dark:text-slate-400">
-                                      {formatBengaliDate(rep.date, false, lang)}
-                                    </p>
+                            repayments.map((rep) => {
+                              const repDisc = rep.discountAmount || 0;
+                              return (
+                                <div
+                                  key={rep.id}
+                                  className="flex items-center justify-between gap-2 text-xs py-1"
+                                >
+                                  <div className="flex items-center gap-1.5 text-[#1F2430] dark:text-[#F1EEF5] min-w-0">
+                                    <ArrowUpRight className="w-3.5 h-3.5 text-[#1FA971] dark:text-[#34D399] shrink-0" />
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <p className="truncate font-medium">
+                                          {rep.amount > 0
+                                            ? `${rep.note || (isEn ? 'Repayment' : 'পরিশোধ')} · ${getAccountLabel(rep.fromAccount, lang)}`
+                                            : rep.note || (isEn ? 'Pure waiver' : 'সম্পূর্ণ ছাড়')}
+                                        </p>
+                                        {repDisc > 0 && (
+                                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold tabular-nums">
+                                            {isEn
+                                              ? `Discount ${formatTaka(repDisc, { lang })}`
+                                              : `ছাড় ${formatTaka(repDisc, { lang })}`}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="text-[10px] text-[#7A8190] dark:text-slate-400 tabular-nums">
+                                        {formatBengaliDate(rep.date, false, lang)}
+                                        {repDisc > 0 && rep.amount > 0
+                                          ? isEn
+                                            ? ` · Paid ${formatTaka(rep.amount, { lang })} · Discount ${formatTaka(repDisc, { lang })}`
+                                            : ` · পরিশোধ ${formatTaka(rep.amount, { lang })} · ছাড় ${formatTaka(repDisc, { lang })}`
+                                          : ''}
+                                        {rep.discountNote ? ` · ${rep.discountNote}` : ''}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <span className="font-bold text-[#1FA971] dark:text-[#34D399] tabular-nums">
+                                      {rep.amount > 0
+                                        ? `-${formatTaka(rep.amount, { lang })}`
+                                        : formatTaka(0, { lang })}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => openRepayForm(summary, rep)}
+                                      aria-label={isEn ? 'Edit repayment' : 'পরিশোধ সম্পাদনা'}
+                                      className="p-1 text-[#7A8190] hover:text-[#E2136E] dark:hover:text-[#FF4D94] transition-colors"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => onDeleteLoanRepayment(rep.id)}
+                                      aria-label={isEn ? 'Delete repayment' : 'পরিশোধ মুছুন'}
+                                      className="p-1 text-[#7A8190] hover:text-[#E8590C] dark:hover:text-[#FB923C] transition-colors"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <span className="font-bold text-[#1FA971] dark:text-[#34D399] tabular-nums">
-                                    -{formatTaka(rep.amount, { lang })}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => openRepayForm(summary, rep)}
-                                    aria-label={isEn ? 'Edit repayment' : 'পরিশোধ সম্পাদনা'}
-                                    className="p-1 text-[#7A8190] hover:text-[#E2136E] dark:hover:text-[#FF4D94] transition-colors"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => onDeleteLoanRepayment(rep.id)}
-                                    aria-label={isEn ? 'Delete repayment' : 'পরিশোধ মুছুন'}
-                                    className="p-1 text-[#7A8190] hover:text-[#E8590C] dark:hover:text-[#FB923C] transition-colors"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-                            ))
+                              );
+                            })
                           )}
                         </div>
                       )}
@@ -768,60 +874,134 @@ export const LoansModal: React.FC<LoansModalProps> = ({
                   {repayLoanSummary.loan.lenderName}
                 </p>
                 <p className="text-xs text-[#7A8190] dark:text-slate-400">
-                  {isEn ? 'Remaining loan balance' : 'বাকি ঋণের পরিমাণ'}
+                  {isEn ? 'Due loan balance' : 'বাকি ঋণের পরিমাণ'}
                 </p>
               </div>
               <span className="text-base font-bold text-[#E8590C] dark:text-[#FB923C] tabular-nums">
-                {formatTaka(repayLoanSummary.remaining, { lang })}
+                {formatTaka(maxRepayDue, { lang })}
               </span>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-[#7A8190] dark:text-slate-400 mb-1">
-                {isEn ? 'Repayment Amount (৳)' : 'পরিশোধের পরিমাণ (৳)'}
-              </label>
-              <input
-                type="text"
-                inputMode="decimal"
-                autoFocus
-                placeholder={isEn ? 'e.g. 500' : 'যেমন: ৫০০'}
-                value={repayAmount}
-                onChange={(e) => {
-                  setRepayAmount(e.target.value);
-                  setRepayError('');
-                }}
-                className="w-full min-h-[48px] px-3.5 rounded-[14px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-xl font-bold text-[#1F2430] dark:text-[#F1EEF5] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
-              />
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-[#7A8190] dark:text-slate-400 mb-1">
+                  {isEn ? 'Paid Amount (৳)' : 'পরিশোধ (৳)'}
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  autoFocus
+                  placeholder={isEn ? 'e.g. 500' : 'যেমন: ৫০০'}
+                  value={repayAmount}
+                  onChange={(e) => {
+                    setRepayAmount(e.target.value);
+                    setRepayError('');
+                  }}
+                  className="w-full min-h-[48px] px-3.5 rounded-[14px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-xl font-bold text-[#1F2430] dark:text-[#F1EEF5] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-emerald-700 dark:text-emerald-400 mb-1">
+                  {isEn ? 'Discount / ছাড় (৳)' : 'ছাড় / Discount (৳)'}
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="0"
+                  value={repayDiscount}
+                  onChange={(e) => {
+                    setRepayDiscount(e.target.value);
+                    setRepayError('');
+                  }}
+                  className="w-full min-h-[48px] px-3.5 rounded-[14px] bg-emerald-500/5 dark:bg-emerald-500/10 border border-emerald-500/30 text-xl font-bold text-emerald-800 dark:text-emerald-300 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
             </div>
 
-            <AccountSelector<CashOrReserveAccountId>
-              value={repayAccount}
-              onChange={(acc) => {
-                if (acc !== 'loan') setRepayAccount(acc as CashOrReserveAccountId);
-              }}
-              balances={balances}
-              lang={lang}
-              includeLoan={false}
-              includeReserve={allowPayingFromReserve || repayAccount === 'reserve'}
-              label={isEn ? 'Pay From Account' : 'কোন অ্যাকাউন্ট থেকে পরিশোধ করবেন'}
-            />
-
-            {repayExceedsBalance && (
-              <div className="rounded-[14px] bg-[#F5A524]/15 border border-[#F5A524]/30 px-3 py-2 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-200">
-                <AlertTriangle className="w-4 h-4 text-[#F5A524] shrink-0 mt-0.5" />
-                <span>
+            <div className="space-y-2 p-3 rounded-[14px] bg-emerald-500/5 dark:bg-emerald-500/10 border border-emerald-500/20">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (repayDiscNegative || repayDiscAmt > maxRepayDue + 0.001) {
+                      setRepayError(
+                        isEn
+                          ? `Discount cannot exceed remaining due ${formatTaka(maxRepayDue, { lang })}`
+                          : `ছাড় বাকি ${formatTaka(maxRepayDue, { lang })}-এর বেশি হতে পারবে না`
+                      );
+                      return;
+                    }
+                    setRepayAmount(String(Math.max(0, round2(maxRepayDue - repayDiscAmt))));
+                    setRepayError('');
+                  }}
+                  className="px-3 min-h-[38px] rounded-xl bg-emerald-100 dark:bg-emerald-900/40 hover:bg-emerald-200 dark:hover:bg-emerald-900/60 text-xs font-bold text-emerald-700 dark:text-emerald-300 transition-colors whitespace-nowrap"
+                >
+                  {isEn ? 'Full settle with discount' : 'ছাড় সহ ফুল সেটেল'}
+                </button>
+                <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
                   {isEn
-                    ? `Warning: ${getAccountLabel(repayAccount, lang)} only has ${formatTaka(availableForRepay, { lang })}.`
-                    : `সতর্কতা: ${getAccountLabel(repayAccount, lang)} অ্যাকাউন্টে আছে ${formatTaka(availableForRepay, { lang })}।`}
+                    ? `Rem ${formatTaka(repayRemainingAfter, { lang })}`
+                    : `বাকি থাকবে ${formatTaka(repayRemainingAfter, { lang })}`}
                 </span>
               </div>
-            )}
+              <input
+                type="text"
+                placeholder={
+                  isEn ? 'Discount reason / note (optional)' : 'ছাড়ের কারণ / নোট (ঐচ্ছিক)'
+                }
+                value={repayDiscountNote}
+                onChange={(e) => setRepayDiscountNote(e.target.value)}
+                className="w-full min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#121018] border border-emerald-500/25 text-xs text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              {!repayExceedsDue && (repayCashAmt > 0 || repayDiscAmt > 0) && (
+                <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 tabular-nums">
+                  {isEn
+                    ? `Due ${formatTaka(maxRepayDue, { lang })} → Paying ${formatTaka(repayCashAmt, { lang })} + Discount ${formatTaka(repayDiscAmt, { lang })} = Cleared ${formatTaka(repayClearedTotal, { lang })}`
+                    : `বাকি ${formatTaka(maxRepayDue, { lang })} → পরিশোধ ${formatTaka(repayCashAmt, { lang })} + ছাড় ${formatTaka(repayDiscAmt, { lang })} = সমন্বয় ${formatTaka(repayClearedTotal, { lang })}`}
+                </p>
+              )}
+            </div>
 
-            <p className="text-xs rounded-[14px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] px-3 py-2.5 text-[#7A8190] dark:text-slate-300">
-              {isEn
-                ? 'Counted as an expense under “Loan Repayment” and deducted from the selected account.'
-                : 'এটি “ঋণ পরিশোধ” ক্যাটাগরিতে খরচ হিসেবে যুক্ত হবে এবং নির্বাচিত অ্যাকাউন্ট থেকে কমবে।'}
-            </p>
+            {repayCashAmt > 0 ? (
+              <>
+                <AccountSelector<CashOrReserveAccountId>
+                  value={repayAccount}
+                  onChange={(acc) => {
+                    if (acc !== 'loan') setRepayAccount(acc as CashOrReserveAccountId);
+                  }}
+                  balances={balances}
+                  lang={lang}
+                  includeLoan={false}
+                  includeReserve={allowPayingFromReserve || repayAccount === 'reserve'}
+                  label={isEn ? 'Pay From Account' : 'কোন অ্যাকাউন্ট থেকে পরিশোধ করবেন'}
+                />
+
+                {repayExceedsBalance && (
+                  <div className="rounded-[14px] bg-[#F5A524]/15 border border-[#F5A524]/30 px-3 py-2 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-[#F5A524] shrink-0 mt-0.5" />
+                    <span>
+                      {isEn
+                        ? `Warning: ${getAccountLabel(repayAccount, lang)} only has ${formatTaka(availableForRepay, { lang })}.`
+                        : `সতর্কতা: ${getAccountLabel(repayAccount, lang)} অ্যাকাউন্টে আছে ${formatTaka(availableForRepay, { lang })}।`}
+                    </span>
+                  </div>
+                )}
+
+                <p className="text-xs rounded-[14px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] px-3 py-2.5 text-[#7A8190] dark:text-slate-300">
+                  {isEn
+                    ? 'Only the paid cash leaves your account and counts under “Loan Repayment”. Discount does not reduce any account balance.'
+                    : 'শুধুমাত্র নগদ পরিশোধ অ্যাকাউন্ট থেকে কমবে ও “ঋণ পরিশোধ” হিসেবে যুক্ত হবে। ছাড় কোনো অ্যাকাউন্ট ব্যালেন্স কমাবে না।'}
+                </p>
+              </>
+            ) : (
+              repayDiscAmt > 0 && (
+                <p className="text-xs rounded-[14px] bg-emerald-500/10 border border-emerald-500/25 px-3 py-2.5 text-emerald-800 dark:text-emerald-300 font-medium">
+                  {isEn
+                    ? 'Pure waiver: ৳0 leaves your accounts and no expense entry will be created.'
+                    : 'সম্পূর্ণ ছাড় (নগদ ৳০): কোনো অ্যাকাউন্ট থেকে টাকা কাটবে না এবং খরচের এন্ট্রি তৈরি হবে না।'}
+                </p>
+              )
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <div>

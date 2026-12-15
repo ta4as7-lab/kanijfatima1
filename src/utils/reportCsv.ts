@@ -267,6 +267,13 @@ export function buildCsvFromPayload(
           rows.push([x.d, x.party, x.tot, x.rec, x.wo, x.rem, getBazarDebtStatusMeta(x.st, lang).text]);
         }
       }
+      if ((payload.summary.discountsReceived || 0) > 0) {
+        rows.push([]);
+        rows.push([
+          isEn ? 'Discounts received (info)' : 'পাওয়া ছাড় (তথ্যমূলক)',
+          payload.summary.discountsReceived,
+        ]);
+      }
       return {
         filename: `${sanitizeFileSlug(`amar-hisab-debts-${payload.mode}`)}.csv`,
         csv: makeCsv(rows),
@@ -313,7 +320,7 @@ export function buildCsvFromPayload(
           0,
           l.amt,
           l.repaid,
-          0,
+          l.disc || 0,
           l.rem,
           l.due || '',
           l.st,

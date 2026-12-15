@@ -76,8 +76,10 @@ export function computePartySummaries(
         net -= getDebtTxRemaining(tx);
       } else if (tx.isBazarExtra) {
         net += getBazarExtraDebtSummary(tx).remaining;
-      } else if (tx.type === 'gave' || tx.type === 'repayment_paid') {
+      } else if (tx.type === 'gave') {
         net += tx.amount;
+      } else if (tx.type === 'repayment_paid') {
+        net += tx.amount + (tx.discountAmount || 0);
       } else {
         net -= tx.amount;
       }
@@ -94,9 +96,11 @@ export function computePartySummaries(
           ? -getDebtTxRemaining(tx)
           : tx.isBazarExtra
             ? getBazarExtraDebtSummary(tx).remaining
-            : tx.type === 'gave' || tx.type === 'repayment_paid'
+            : tx.type === 'gave'
               ? tx.amount
-              : -tx.amount;
+              : tx.type === 'repayment_paid'
+                ? tx.amount + (tx.discountAmount || 0)
+                : -tx.amount;
         if (delta === 0) continue;
         running += delta;
         oldestRelevantDate = tx.date;

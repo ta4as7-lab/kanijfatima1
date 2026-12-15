@@ -256,10 +256,16 @@ interface SmartSettleModalProps {
   initialMode?: SmartSettleMode;
   onClose: () => void;
   onConfirmBatch: (params: {
-    allocations: { debtTxId: string; amount: number; discountAmount?: number }[];
+    allocations: {
+      debtTxId: string;
+      amount: number;
+      discountAmount?: number;
+      discountNote?: string;
+    }[];
     account: CashOrReserveAccountId;
     paymentParts?: DebtPaymentSplitPart[];
     date: string;
+    discountNote?: string;
   }) => SettlementReceiptSummary | null;
 }
 
@@ -301,9 +307,10 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const [selectedAmounts, setSelectedAmounts] = useState<Record<string, string>>({});
 
-  // Store-credit batch discount
+  // Batch discount
   const [discountMode, setDiscountMode] = useState<'amount' | 'percent'>('amount');
   const [batchDiscountStr, setBatchDiscountStr] = useState<string>('');
+  const [batchDiscountNote, setBatchDiscountNote] = useState<string>('');
   const [customDiscountOverrides, setCustomDiscountOverrides] = useState<Record<string, string>>({});
   const [hasEditedDiscounts, setHasEditedDiscounts] = useState(false);
   const [showAllRecordDiscounts, setShowAllRecordDiscounts] = useState(false);
@@ -333,6 +340,7 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
         setSelectedAmounts({});
         setDiscountMode('amount');
         setBatchDiscountStr('');
+        setBatchDiscountNote('');
         setCustomDiscountOverrides({});
         setHasEditedDiscounts(false);
         setShowAllRecordDiscounts(false);
@@ -364,6 +372,7 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
       setSelectedAmounts(amtInit);
       setDiscountMode('amount');
       setBatchDiscountStr('');
+      setBatchDiscountNote('');
       setCustomDiscountOverrides({});
       setHasEditedDiscounts(false);
       setShowAllRecordDiscounts(false);
@@ -399,17 +408,12 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
   const maxDiscountById = useMemo(() => {
     const map: Record<string, number> = {};
     for (const r of sortedOpen) {
-      const isRecStore = getCreditKind(r, partyMap) === 'store_credit';
-      if (!isRecStore) {
-        map[r.id] = 0;
-      } else {
-        map[r.id] = Math.min(getCreditRemaining(r), getDebtTxRemainingExpensePortion(r));
-      }
+      map[r.id] = getCreditRemaining(r);
     }
     return map;
-  }, [sortedOpen, partyMap]);
+  }, [sortedOpen]);
 
-  const totalMaxExpenseDiscount = useMemo(
+  const totalMaxDiscount = useMemo(
     () => roundMoney(activeRecords.reduce((s, r) => s + (maxDiscountById[r.id] || 0), 0)),
     [activeRecords, maxDiscountById]
   );
@@ -419,19 +423,19 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
   const batchDiscNegative =
     hasBatchDiscText && (!Number.isFinite(rawBatchDiscInput) || rawBatchDiscInput < 0);
   const rawBatchDiscount =
-    isStore && Number.isFinite(rawBatchDiscInput) && rawBatchDiscInput > 0
+    Number.isFinite(rawBatchDiscInput) && rawBatchDiscInput > 0
       ? discountMode === 'percent'
         ? roundMoney(activeRemaining * (rawBatchDiscInput / 100))
         : roundMoney(rawBatchDiscInput)
       : 0;
-  const batchDiscountExceedsExpense =
-    isStore && !hasEditedDiscounts && rawBatchDiscount > totalMaxExpenseDiscount + 0.001;
+  const batchDiscountExceedsRemaining =
+    !hasEditedDiscounts && rawBatchDiscount > totalMaxDiscount + 0.001;
 
   // Always distribute batch discount oldest-first (`activeRecords` is already oldest-first)
   const autoDiscountById = useMemo(() => {
     const map: Record<string, number> = {};
-    if (!isStore || batchDiscNegative || rawBatchDiscount <= 0) return map;
-    let remDisc = Math.min(totalMaxExpenseDiscount, rawBatchDiscount);
+    if (batchDiscNegative || rawBatchDiscount <= 0) return map;
+    let remDisc = Math.min(totalMaxDiscount, rawBatchDiscount);
     for (const r of activeRecords) {
       if (remDisc <= 0) break;
       const cap = maxDiscountById[r.id] || 0;
@@ -443,12 +447,12 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
       }
     }
     return map;
-  }, [isStore, batchDiscNegative, rawBatchDiscount, totalMaxExpenseDiscount, activeRecords, maxDiscountById]);
+  }, [batchDiscNegative, rawBatchDiscount, totalMaxDiscount, activeRecords, maxDiscountById]);
 
   const rawDiscountById = useMemo(() => {
     const map: Record<string, number> = {};
     for (const r of activeRecords) {
-      if (!isStore || (maxDiscountById[r.id] || 0) <= 0) {
+      if ((maxDiscountById[r.id] || 0) <= 0) {
         map[r.id] = 0;
       } else if (hasEditedDiscounts) {
         const raw = customDiscountOverrides[r.id] ?? '0';
@@ -459,7 +463,7 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
       }
     }
     return map;
-  }, [activeRecords, isStore, maxDiscountById, hasEditedDiscounts, customDiscountOverrides, autoDiscountById]);
+  }, [activeRecords, maxDiscountById, hasEditedDiscounts, customDiscountOverrides, autoDiscountById]);
 
   const validDiscountById = useMemo(() => {
     const map: Record<string, number> = {};
@@ -473,14 +477,13 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
   }, [activeRecords, rawDiscountById, maxDiscountById]);
 
   const hasPerRecordDiscountError = useMemo(() => {
-    if (!isStore) return false;
     for (const r of activeRecords) {
       const raw = rawDiscountById[r.id];
       const cap = maxDiscountById[r.id] || 0;
       if (!Number.isFinite(raw) || raw < 0 || raw > cap + 0.001) return true;
     }
     return false;
-  }, [isStore, activeRecords, rawDiscountById, maxDiscountById]);
+  }, [activeRecords, rawDiscountById, maxDiscountById]);
 
   const totalValidDiscount = useMemo(
     () => roundMoney(activeRecords.reduce((s, r) => s + (validDiscountById[r.id] || 0), 0)),
@@ -586,19 +589,19 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
       setError(isEn ? 'Discount cannot be negative' : 'ছাড়ের পরিমাণ ঋণাত্মক হতে পারবে না');
       return;
     }
-    if (batchDiscountExceedsExpense) {
+    if (batchDiscountExceedsRemaining) {
       setError(
         isEn
-          ? `Discount (${formatTaka(rawBatchDiscount, { lang })}) cannot exceed remaining unpaid expense portion (${formatTaka(totalMaxExpenseDiscount, { lang })})`
-          : `ছাড় (${formatTaka(rawBatchDiscount, { lang })}) বাকি খরচের অংশ (${formatTaka(totalMaxExpenseDiscount, { lang })})-এর বেশি হতে পারবে না`
+          ? `Discount (${formatTaka(rawBatchDiscount, { lang })}) cannot exceed remaining due (${formatTaka(totalMaxDiscount, { lang })})`
+          : `ছাড় (${formatTaka(rawBatchDiscount, { lang })}) বাকি পাওনা (${formatTaka(totalMaxDiscount, { lang })})-এর বেশি হতে পারবে না`
       );
       return;
     }
     if (hasPerRecordDiscountError) {
       setError(
         isEn
-          ? 'One or more record discounts exceed their remaining expense portion.'
-          : 'এক বা একাধিক রেকর্ডের ছাড় তার বাকি খরচের অংশের চেয়ে বেশি হয়েছে।'
+          ? 'One or more record discounts exceed their remaining due.'
+          : 'এক বা একাধিক রেকর্ডের ছাড় তার বাকি পাওনার চেয়ে বেশি হয়েছে।'
       );
       return;
     }
@@ -646,34 +649,32 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
       return;
     }
 
-    if (isStore) {
-      if (batchDiscNegative) {
-        setError(isEn ? 'Discount cannot be negative' : 'ছাড়ের পরিমাণ ঋণাত্মক হতে পারবে না');
+    if (batchDiscNegative) {
+      setError(isEn ? 'Discount cannot be negative' : 'ছাড়ের পরিমাণ ঋণাত্মক হতে পারবে না');
+      return;
+    }
+    if (batchDiscountExceedsRemaining) {
+      setError(
+        isEn
+          ? `Discount (${formatTaka(rawBatchDiscount, { lang })}) cannot exceed remaining due (${formatTaka(totalMaxDiscount, { lang })})`
+          : `ছাড় (${formatTaka(rawBatchDiscount, { lang })}) বাকি পাওনা (${formatTaka(totalMaxDiscount, { lang })})-এর বেশি হতে পারবে না`
+      );
+      return;
+    }
+    for (const r of activeRecords) {
+      const rawD = rawDiscountById[r.id];
+      const cap = maxDiscountById[r.id] || 0;
+      if (!Number.isFinite(rawD) || rawD < 0) {
+        setError(isEn ? 'Enter valid discount amounts' : 'সঠিক ছাড়ের পরিমাণ দিন');
         return;
       }
-      if (batchDiscountExceedsExpense) {
+      if (rawD > cap + 0.001) {
         setError(
           isEn
-            ? `Discount (${formatTaka(rawBatchDiscount, { lang })}) cannot exceed remaining unpaid expense portion (${formatTaka(totalMaxExpenseDiscount, { lang })})`
-            : `ছাড় (${formatTaka(rawBatchDiscount, { lang })}) বাকি খরচের অংশ (${formatTaka(totalMaxExpenseDiscount, { lang })})-এর বেশি হতে পারবে না`
+            ? `Discount (${formatTaka(rawD, { lang })}) exceeds a record's remaining due (${formatTaka(cap, { lang })})`
+            : `ছাড় (${formatTaka(rawD, { lang })}) একটি রেকর্ডের বাকি (${formatTaka(cap, { lang })})-এর বেশি হয়েছে`
         );
         return;
-      }
-      for (const r of activeRecords) {
-        const rawD = rawDiscountById[r.id];
-        const cap = maxDiscountById[r.id] || 0;
-        if (!Number.isFinite(rawD) || rawD < 0) {
-          setError(isEn ? 'Enter valid discount amounts' : 'সঠিক ছাড়ের পরিমাণ দিন');
-          return;
-        }
-        if (rawD > cap + 0.001) {
-          setError(
-            isEn
-              ? `Discount (${formatTaka(rawD, { lang })}) exceeds a record's remaining expense portion (${formatTaka(cap, { lang })})`
-              : `ছাড় (${formatTaka(rawD, { lang })}) একটি রেকর্ডের বাকি খরচের অংশ (${formatTaka(cap, { lang })})-এর বেশি হয়েছে`
-          );
-          return;
-        }
       }
     }
 
@@ -683,7 +684,7 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
       finalAllocations = sortedOpen
         .map((r) => {
           const rem = getCreditRemaining(r);
-          const disc = isStore ? validDiscountById[r.id] || 0 : 0;
+          const disc = validDiscountById[r.id] || 0;
           const cashAmt = Math.max(0, roundMoney(rem - disc));
           return {
             debtTxId: r.id,
@@ -722,7 +723,7 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
         for (const item of autoPlan.allocations) {
           const val = parseNumericInput(customAllocOverrides[item.debtTxId] || '0');
           const clean = Number.isFinite(val) ? roundMoney(val) : 0;
-          const disc = isStore ? validDiscountById[item.debtTxId] || 0 : 0;
+          const disc = validDiscountById[item.debtTxId] || 0;
           if (clean < 0) {
             setError(isEn ? 'Amounts cannot be negative' : 'টাকার পরিমাণ ঋণাত্মক হতে পারবে না');
             return;
@@ -768,7 +769,7 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
       for (const r of sortedOpen) {
         if (!selectedIds[r.id]) continue;
         const rem = getCreditRemaining(r);
-        const disc = isStore ? validDiscountById[r.id] || 0 : 0;
+        const disc = validDiscountById[r.id] || 0;
         const rawAmtStr = selectedAmounts[r.id] ?? '';
         const val = rawAmtStr.trim() === '' ? 0 : parseNumericInput(rawAmtStr);
         if (!Number.isFinite(val) || val < 0) {
@@ -836,10 +837,15 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
         isSplitPayment && submitSplitValidation
           ? submitSplitValidation.parsedParts
           : undefined;
+      const cleanBatchDiscNote =
+        totalValidDiscount > 0 && batchDiscountNote.trim()
+          ? batchDiscountNote.trim()
+          : undefined;
       const res = onConfirmBatch({
         allocations: finalAllocations,
         account: paymentParts?.[0]?.account || account,
         ...(paymentParts ? { paymentParts } : {}),
+        ...(cleanBatchDiscNote ? { discountNote: cleanBatchDiscNote } : {}),
         date,
       });
       if (!res) {
@@ -980,9 +986,7 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
                   </span>
                   <span className="text-xs font-extrabold text-[#E2136E] tabular-nums">
                     {formatTaka(
-                      isStore
-                        ? Math.max(0, roundMoney(totalRemaining - totalValidDiscount))
-                        : totalRemaining,
+                      Math.max(0, roundMoney(totalRemaining - totalValidDiscount)),
                       { lang }
                     )}
                   </span>
@@ -1047,11 +1051,11 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
               </button>
             </div>
 
-            {isStore && activeRecords.length > 0 && (
+            {activeRecords.length > 0 && (
               <div className="space-y-2 p-3.5 rounded-2xl bg-emerald-500/5 dark:bg-emerald-500/10 border border-emerald-500/20">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-                    {isEn ? 'Discount / ছাড় (Batch)' : 'ব্যাচ ছাড় (Discount)'}
+                    {isEn ? 'Discount / ছাড় (optional)' : 'ছাড় / Discount (ঐচ্ছিক)'}
                   </label>
                   <div className="flex items-center gap-1 bg-white dark:bg-[#121018] p-0.5 rounded-lg border border-emerald-500/30 text-xs">
                     <button
@@ -1079,7 +1083,7 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="text"
                     inputMode="decimal"
@@ -1091,7 +1095,7 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
                       setHasEditedAllocations(false);
                       setError('');
                     }}
-                    className="flex-1 min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#121018] border border-emerald-500/30 text-sm font-bold text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-emerald-500 tabular-nums"
+                    className="flex-1 min-w-[110px] min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#121018] border border-emerald-500/30 text-sm font-bold text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-emerald-500 tabular-nums"
                   />
                   {mode !== 'all' && (
                     <button
@@ -1099,24 +1103,34 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
                       onClick={handlePayInFullWithDiscount}
                       className="px-3 min-h-[40px] text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/40 hover:bg-emerald-200 dark:hover:bg-emerald-900/60 rounded-xl transition-colors whitespace-nowrap"
                     >
-                      {isEn ? 'Pay in full with discount' : 'ছাড় সহ ফুল পেমেন্ট'}
+                      {isEn ? 'Full settle with discount' : 'ছাড় সহ ফুল সেটেল'}
                     </button>
                   )}
                 </div>
 
-                {batchDiscountExceedsExpense && (
+                <input
+                  type="text"
+                  placeholder={
+                    isEn ? 'Discount note (optional)' : 'ছাড়ের নোট (ঐচ্ছিক)'
+                  }
+                  value={batchDiscountNote}
+                  onChange={(e) => setBatchDiscountNote(e.target.value)}
+                  className="w-full min-h-[38px] px-3 rounded-xl bg-white/90 dark:bg-[#121018] border border-emerald-500/20 text-xs text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+
+                {batchDiscountExceedsRemaining && (
                   <p className="text-[11px] font-semibold text-red-600 dark:text-red-400 tabular-nums">
                     {isEn
-                      ? `Discount (${formatTaka(rawBatchDiscount, { lang })}) exceeds remaining unpaid expense portion (${formatTaka(totalMaxExpenseDiscount, { lang })})`
-                      : `ছাড় (${formatTaka(rawBatchDiscount, { lang })}) বাকি খরচের অংশ (${formatTaka(totalMaxExpenseDiscount, { lang })})-এর বেশি হতে পারবে না`}
+                      ? `Discount (${formatTaka(rawBatchDiscount, { lang })}) exceeds remaining due (${formatTaka(totalMaxDiscount, { lang })})`
+                      : `ছাড় (${formatTaka(rawBatchDiscount, { lang })}) বাকি পাওনা (${formatTaka(totalMaxDiscount, { lang })})-এর বেশি হতে পারবে না`}
                   </p>
                 )}
 
-                {totalValidDiscount > 0 && !batchDiscountExceedsExpense && (
+                {totalValidDiscount > 0 && !batchDiscountExceedsRemaining && (
                   <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
                     {isEn
-                      ? `Remaining ${formatTaka(activeRemaining, { lang })} − Discount ${formatTaka(totalValidDiscount, { lang })} = You pay ${formatTaka(payInFullAfterDiscount, { lang })}`
-                      : `বাকি ${formatTaka(activeRemaining, { lang })} − ছাড় ${formatTaka(totalValidDiscount, { lang })} = আপনি দেবেন ${formatTaka(payInFullAfterDiscount, { lang })}`}
+                      ? `Due ${formatTaka(activeRemaining, { lang })} → Paying ${formatTaka(payInFullAfterDiscount, { lang })} + Discount ${formatTaka(totalValidDiscount, { lang })} = Cleared ${formatTaka(activeRemaining, { lang })}`
+                      : `বাকি ${formatTaka(activeRemaining, { lang })} → পরিশোধ ${formatTaka(payInFullAfterDiscount, { lang })} + ছাড় ${formatTaka(totalValidDiscount, { lang })} = সমন্বয় ${formatTaka(activeRemaining, { lang })}`}
                   </p>
                 )}
 
@@ -1278,7 +1292,7 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
                           </p>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {isStore && maxCap > 0 && (
+                          {maxCap > 0 && (
                             <div className="flex flex-col items-end">
                               <span className="text-[9px] font-semibold text-emerald-700 dark:text-emerald-400">
                                 {isEn ? 'Disc ৳' : 'ছাড় ৳'}
@@ -1414,7 +1428,7 @@ export const SmartSettleModal: React.FC<SmartSettleModalProps> = ({
                       </label>
                       {checked && (
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {isStore && maxCap > 0 && (
+                          {maxCap > 0 && (
                             <div className="flex flex-col items-end">
                               <span className="text-[9px] font-semibold text-emerald-700 dark:text-emerald-400">
                                 {isEn ? 'Disc ৳' : 'ছাড় ৳'}

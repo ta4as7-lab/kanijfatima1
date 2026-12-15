@@ -1059,7 +1059,8 @@ export function buildDebtsPayload(
     for (const tx of txs) {
       if (tx.isLoanExpense) net -= getDebtTxRemaining(tx);
       else if (tx.isBazarExtra) net += getBazarExtraDebtSummary(tx).remaining;
-      else if (tx.type === 'gave' || tx.type === 'repayment_paid') net += tx.amount;
+      else if (tx.type === 'gave') net += tx.amount;
+      else if (tx.type === 'repayment_paid') net += tx.amount + (tx.discountAmount || 0);
       else net -= tx.amount;
     }
     net = roundMoney(net);
@@ -1074,9 +1075,11 @@ export function buildDebtsPayload(
           ? -getDebtTxRemaining(tx)
           : tx.isBazarExtra
             ? getBazarExtraDebtSummary(tx).remaining
-            : tx.type === 'gave' || tx.type === 'repayment_paid'
+            : tx.type === 'gave'
               ? tx.amount
-              : -tx.amount;
+              : tx.type === 'repayment_paid'
+                ? tx.amount + (tx.discountAmount || 0)
+                : -tx.amount;
         if (delta === 0) continue;
         running += delta;
         oldestRelevantDate = tx.date;
@@ -1104,10 +1107,21 @@ export function buildDebtsPayload(
           : tx.isBazarExtra
             ? getBazarExtraDebtSummary(tx).remaining
             : undefined;
+        const txDisc = tx.isLoanExpense
+          ? getCreditDiscount(tx)
+          : tx.type === 'repayment_paid'
+            ? Number(tx.discountAmount) || 0
+            : 0;
+        const txDiscNote =
+          opts.includeNotes && tx.type === 'repayment_paid' && txDisc > 0 && tx.discountNote
+            ? tx.discountNote
+            : undefined;
         return {
           d: tx.date,
           type: txTypeLabel(tx),
           amt: tx.amount,
+          ...(txDisc > 0 ? { disc: txDisc } : {}),
+          ...(txDiscNote ? { dn: txDiscNote } : {}),
           acc: tx.account ? getAccountLabel(tx.account, lang) : isEn ? 'Loan' : 'ধার',
           ...(rem !== undefined ? { rem } : {}),
           ...(opts.includeNotes && tx.note ? { n: tx.note } : {}),
@@ -1156,6 +1170,21 @@ export function buildDebtsPayload(
   const net = roundMoney(receive - pay);
   const extraOpen = roundMoney(extras.reduce((s, x) => s + x.rem, 0));
   const extraResolved = roundMoney(extras.reduce((s, x) => s + x.rec + x.wo, 0));
+  let discountsReceived = 0;
+  for (const tx of data.debtTransactions || []) {
+    if (pf && tx.friendId !== pf) continue;
+    if (tx.type === 'repayment_paid' && !tx.isLoanExpense && !tx.isBazarExtra && inRange(tx.date)) {
+      if ((tx.discountAmount || 0) > 0) {
+        discountsReceived = roundMoney(discountsReceived + (tx.discountAmount || 0));
+      }
+    } else if (tx.isLoanExpense) {
+      for (const st of tx.settlements || []) {
+        if (inRange(st.date) && (st.discountAmount || 0) > 0) {
+          discountsReceived = roundMoney(discountsReceived + (st.discountAmount || 0));
+        }
+      }
+    }
+  }
 
   const title = isEn ? 'Debts & Receivables Report' : 'দেনা-পাওনা রিপোর্ট';
   const periodLabel =
@@ -1185,6 +1214,7 @@ export function buildDebtsPayload(
       activePeople: people.filter((p) => Math.abs(p.net) >= 0.01).length,
       extraOpen,
       extraResolved,
+      ...(discountsReceived > 0 ? { discountsReceived } : {}),
     },
     people,
     extras,
@@ -1213,6 +1243,10 @@ export function renderDebtsFromPayload(payload: DebtsReportPayload): BuiltHtmlRe
       label: isEn ? 'I Owe' : 'আমি দেব',
       value: formatTaka(summary.pay, { lang }),
       color: '#DC2626',
+      sub:
+        (summary.discountsReceived || 0) > 0
+          ? `${isEn ? 'Discounts received: ' : 'পাওয়া ছাড়: '}${formatTaka(summary.discountsReceived || 0, { lang })}`
+          : undefined,
     },
     {
       label: isEn ? 'Net Position' : 'নিট অবস্থা',
@@ -1301,7 +1335,7 @@ export function renderDebtsFromPayload(payload: DebtsReportPayload): BuiltHtmlRe
           (tx) => `
           <tr>
             <td style="white-space:nowrap;">${escapeHtml(formatShortBengaliDate(tx.d, lang))}</td>
-            <td>${escapeHtml(tx.type)}${payload.n && tx.n ? `<div style="font-size:10.5px;color:#64748B;">${escapeHtml(tx.n)}</div>` : ''}</td>
+            <td>${escapeHtml(tx.type)}${(tx.disc || 0) > 0 ? ` <span style="font-size:10px;color:#059669;font-weight:700;">(${escapeHtml(isEn ? `Disc. ${formatTaka(tx.disc || 0, { lang })}` : `ছাড় ${formatTaka(tx.disc || 0, { lang })}`)})</span>` : ''}${payload.n && tx.dn ? `<div style="font-size:10px;color:#059669;">${escapeHtml(tx.dn)}</div>` : ''}${payload.n && tx.n ? `<div style="font-size:10.5px;color:#64748B;">${escapeHtml(tx.n)}</div>` : ''}</td>
             <td>${escapeHtml(tx.acc)}</td>
             <td class="num">${escapeHtml(formatTaka(tx.amt, { lang }))}</td>
             <td class="num" style="font-weight:700;">${tx.rem !== undefined ? escapeHtml(formatTaka(tx.rem, { lang })) : '—'}</td>
@@ -1511,6 +1545,7 @@ export function buildLoansCreditPayload(
       ...(s.loan.receivedAccount ? { acc: s.loan.receivedAccount } : {}),
       amt: s.totalBorrowed,
       repaid: s.totalRepaid,
+      ...(s.totalDiscount > 0 ? { disc: s.totalDiscount } : {}),
       rem: s.remaining,
       st: s.remaining > 0 ? 'open' : 'settled',
       ...(opts.includeNotes && s.loan.note ? { n: s.loan.note } : {}),
@@ -1519,6 +1554,8 @@ export function buildLoansCreditPayload(
         .map((r) => ({
           d: r.date,
           amt: r.amount,
+          ...(r.discountAmount && r.discountAmount > 0 ? { disc: r.discountAmount } : {}),
+          ...(opts.includeNotes && r.discountAmount && r.discountNote ? { dn: r.discountNote } : {}),
           acc: r.fromAccount,
           ...(opts.includeNotes && r.note ? { n: r.note } : {}),
         })),
@@ -1541,7 +1578,9 @@ export function buildLoansCreditPayload(
     credits.filter((c) => c.rem > 0).length + loans.filter((l) => l.rem > 0).length;
   const settledCount =
     credits.filter((c) => c.rem <= 0).length + loans.filter((l) => l.rem <= 0).length;
-  const totalDiscount = roundMoney(credits.reduce((s, c) => s + (c.disc || 0), 0));
+  const totalDiscount = roundMoney(
+    credits.reduce((s, c) => s + (c.disc || 0), 0) + loans.reduce((s, l) => s + (l.disc || 0), 0)
+  );
 
   const title = isEn ? 'Loans & Buy-on-Credit Report' : 'ঋণ ও বাকিতে ক্রয় রিপোর্ট';
   const periodLabel =
@@ -1707,10 +1746,13 @@ export function renderLoansCreditFromPayload(
                 const paysHtml =
                   ln.pays.length > 0
                     ? `<div style="font-size:10px;color:#065F46;margin-top:2px;">${ln.pays
-                        .map(
-                          (p) =>
-                            `${formatShortBengaliDate(p.d, lang)}: ${formatTaka(p.amt, { lang })} (${getAccountLabel(p.acc, lang)})`
-                        )
+                        .map((p) => {
+                          const discNote =
+                            (p.disc || 0) > 0
+                              ? ` · ${isEn ? 'Discount' : 'ছাড়'} ${formatTaka(p.disc || 0, { lang })}${payload.n && p.dn ? ` (${escapeHtml(p.dn)})` : ''}`
+                              : '';
+                          return `${formatShortBengaliDate(p.d, lang)}: ${formatTaka(p.amt, { lang })} (${getAccountLabel(p.acc, lang)})${discNote}`;
+                        })
                         .join(' · ')}</div>`
                     : '';
                 return `
@@ -1723,7 +1765,7 @@ export function renderLoansCreditFromPayload(
                     </td>
                     <td>${ln.acc ? escapeHtml(getAccountLabel(ln.acc, lang)) : '—'}</td>
                     <td class="num">${escapeHtml(formatTaka(ln.amt, { lang }))}</td>
-                    <td class="num" style="color:#059669;">${escapeHtml(formatTaka(ln.repaid, { lang }))}</td>
+                    <td class="num" style="color:#059669;">${escapeHtml(formatTaka(ln.repaid, { lang }))}${(ln.disc || 0) > 0 ? `<div style="font-size:9.5px;color:#059669;">${escapeHtml(isEn ? 'Disc. ' : 'ছাড় ')}${escapeHtml(formatTaka(ln.disc || 0, { lang }))}</div>` : ''}</td>
                     <td class="num" style="font-weight:700;color:${ln.rem > 0 ? '#DC2626' : '#059669'};">${escapeHtml(formatTaka(ln.rem, { lang }))}</td>
                   </tr>
                 `;

@@ -218,6 +218,12 @@ export function repairDuplicateData(raw: HisabData): DataRepairResult {
           matchingCreditTx.settlements.push({
             id: generateSafeId('st'),
             amount: rep.amount,
+            ...(rep.discountAmount && rep.discountAmount > 0
+              ? {
+                  discountAmount: rep.discountAmount,
+                  ...(rep.discountNote ? { discountNote: rep.discountNote } : {}),
+                }
+              : {}),
             account: rep.fromAccount,
             date: rep.date,
             linkedExpenseId: rep.linkedExpenseId,
@@ -243,6 +249,12 @@ export function repairDuplicateData(raw: HisabData): DataRepairResult {
         return {
           id: generateSafeId('st'),
           amount: rep.amount,
+          ...(rep.discountAmount && rep.discountAmount > 0
+            ? {
+                discountAmount: rep.discountAmount,
+                ...(rep.discountNote ? { discountNote: rep.discountNote } : {}),
+              }
+            : {}),
           account: rep.fromAccount,
           date: rep.date,
           linkedExpenseId: rep.linkedExpenseId,
@@ -395,7 +407,10 @@ export function repairDuplicateData(raw: HisabData): DataRepairResult {
     const repays = debtTransactions
       .filter((t) => t.friendId === friend.id && !t.isLoanExpense && !t.isBazarExtra && t.type === 'repayment_paid')
       .sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
-    const totalRepayPaid = repays.reduce((s, t) => s + t.amount, 0);
+    const totalRepayPaid = repays.reduce(
+      (s, t) => s + t.amount + (t.discountAmount || 0),
+      0
+    );
 
     let excessRepay = roundMoney(totalRepayPaid - ordinaryTook);
     if (excessRepay > 0.01) {
@@ -407,24 +422,31 @@ export function repairDuplicateData(raw: HisabData): DataRepairResult {
       );
       for (const rep of [...repays].reverse()) {
         if (excessRepay <= 0.01) break;
+        const repCleared = roundMoney(rep.amount + (rep.discountAmount || 0));
         const target = openCredits.find(
           (c) =>
             !debtTxsToDrop.has(rep.id) &&
             c.date <= rep.date &&
-            Math.abs(getCreditRemaining(c) - rep.amount) < 0.01
+            Math.abs(getCreditRemaining(c) - repCleared) < 0.01
         );
         if (target) {
           if (!target.settlements) target.settlements = [];
           target.settlements.push({
             id: generateSafeId('st'),
             amount: rep.amount,
+            ...(rep.discountAmount && rep.discountAmount > 0
+              ? {
+                  discountAmount: rep.discountAmount,
+                  ...(rep.discountNote ? { discountNote: rep.discountNote } : {}),
+                }
+              : {}),
             account: rep.account,
             date: rep.date,
             linkedExpenseId: rep.linkedExpenseId,
             createdAt: rep.createdAt || Date.now(),
           });
           debtTxsToDrop.add(rep.id);
-          excessRepay = roundMoney(excessRepay - rep.amount);
+          excessRepay = roundMoney(excessRepay - repCleared);
           stats.mergedDuplicates++;
         }
       }
@@ -508,9 +530,9 @@ export function repairDuplicateData(raw: HisabData): DataRepairResult {
         continue;
       }
       const remExpBeforeDisc = Math.max(0, roundMoney(expPortion - runningExpPortionPaid));
-      const rawDisc =
-        kind === 'store_credit' ? Math.max(0, roundMoney(Number(st.discountAmount) || 0)) : 0;
-      const disc = Math.min(avail, remExpBeforeDisc, rawDisc);
+      const rawDisc = Math.max(0, roundMoney(Number(st.discountAmount) || 0));
+      const disc = Math.min(avail, rawDisc);
+      const expDisc = Math.min(remExpBeforeDisc, disc);
       const availAfterDisc = Math.max(0, roundMoney(avail - disc));
       const clampedAmt = Math.min(availAfterDisc, Math.max(0, roundMoney(Number(st.amount) || 0)));
       if (clampedAmt <= 0 && disc <= 0) {
@@ -521,7 +543,7 @@ export function repairDuplicateData(raw: HisabData): DataRepairResult {
         stats.syncedSettlements++;
         continue;
       }
-      const remExpPortion = Math.max(0, roundMoney(remExpBeforeDisc - disc));
+      const remExpPortion = Math.max(0, roundMoney(remExpBeforeDisc - expDisc));
       const expPaidHere = Math.min(clampedAmt, remExpPortion);
       const extraPaidHere = Math.max(0, roundMoney(clampedAmt - expPaidHere));
 
@@ -580,7 +602,7 @@ export function repairDuplicateData(raw: HisabData): DataRepairResult {
       }
 
       runningSettledTotal = roundMoney(runningSettledTotal + clampedAmt + disc);
-      runningExpPortionPaid = roundMoney(runningExpPortionPaid + expPaidHere + disc);
+      runningExpPortionPaid = roundMoney(runningExpPortionPaid + expPaidHere + expDisc);
       validSettlementIds.add(st.id);
 
       const nextSt: DebtSettlement = {
@@ -592,8 +614,18 @@ export function repairDuplicateData(raw: HisabData): DataRepairResult {
       };
       if (disc > 0) {
         nextSt.discountAmount = disc;
+        const cleanDiscNote =
+          typeof st.discountNote === 'string' && st.discountNote.trim()
+            ? st.discountNote.trim()
+            : undefined;
+        if (cleanDiscNote) {
+          nextSt.discountNote = cleanDiscNote;
+        } else {
+          delete nextSt.discountNote;
+        }
       } else {
         delete nextSt.discountAmount;
+        delete nextSt.discountNote;
       }
       keptSettlements.push(nextSt);
     }

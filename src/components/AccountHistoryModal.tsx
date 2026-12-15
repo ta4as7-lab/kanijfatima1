@@ -457,6 +457,7 @@ export const AccountHistoryModal: React.FC<AccountHistoryModalProps> = ({
 
     // 5. Loan Repayments (shown on 'loan' tab reducing debt; cash accounts already have linked 'ঋণ পরিশোধ' expense)
     for (const rep of data.loanRepayments || []) {
+      if (rep.amount <= 0) continue;
       const loan = loanMap.get(rep.loanId);
       const lender = loan?.lenderName || (isEn ? 'Loan' : 'ঋণ');
       if (filterAccount === 'loan') {
@@ -534,26 +535,15 @@ export const AccountHistoryModal: React.FC<AccountHistoryModalProps> = ({
             isLoanLinked: true,
           });
           for (const st of tx.settlements || []) {
+            if (st.amount <= 0) continue;
             const batchParts = st.batchId ? batchPartsMap.get(st.batchId) : undefined;
-            const stDisc = Number(st.discountAmount) || 0;
-            const discSuffix =
-              stDisc > 0
-                ? isEn
-                  ? ` · Discount ${formatTaka(stDisc, { lang })}`
-                  : ` · ছাড় ${formatTaka(stDisc, { lang })}`
-                : '';
             items.push({
               id: `loan-exp-settle-${st.id}`,
               date: st.date,
               createdAt: st.createdAt,
               title: cleanTxNote ? `${cleanTxNote} (${fname})` : `${disp.primaryLabel} · ${fname}`,
-              subtitle:
-                st.amount > 0
-                  ? `${isEn ? 'Settled via' : 'সেটেল:'} ${getAccountLabel(st.account, lang)}${discSuffix}`
-                  : isEn
-                    ? 'Store discount applied'
-                    : 'দোকানের ছাড় সমন্বয়',
-              amount: Math.round((st.amount + stDisc) * 100) / 100,
+              subtitle: `${isEn ? 'Settled via' : 'সেটেল:'} ${getAccountLabel(st.account, lang)}`,
+              amount: st.amount,
               direction: 'out',
               account: 'loan',
               settlementCashAccount: st.account,
@@ -680,6 +670,9 @@ export const AccountHistoryModal: React.FC<AccountHistoryModalProps> = ({
         continue;
       }
 
+      if (tx.type === 'repayment_paid' && tx.amount <= 0) {
+        continue;
+      }
       if (tx.type === 'repayment_paid' && tx.linkedExpenseId && expenseIds.has(tx.linkedExpenseId)) {
         continue;
       }

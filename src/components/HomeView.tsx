@@ -822,8 +822,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
         netByFriend[tx.friendId] -= getDebtTxRemaining(tx);
       } else if (tx.isBazarExtra) {
         netByFriend[tx.friendId] += getBazarExtraDebtSummary(tx).remaining;
-      } else if (tx.type === 'gave' || tx.type === 'repayment_paid') {
+      } else if (tx.type === 'gave') {
         netByFriend[tx.friendId] += tx.amount;
+      } else if (tx.type === 'repayment_paid') {
+        netByFriend[tx.friendId] += tx.amount + (tx.discountAmount || 0);
       } else {
         netByFriend[tx.friendId] -= tx.amount;
       }
