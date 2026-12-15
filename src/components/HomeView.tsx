@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, animate, motion, useReducedMotion } from 'motion/react';
 import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
+  Banknote,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -197,112 +199,405 @@ type HomeDialogState =
   | { kind: 'opening' }
   | { kind: 'reserve_move'; mode: 'deposit' | 'withdraw' };
 
-const WalletCoinsIllustration: React.FC = () => (
-  <svg
-    viewBox="0 0 112 88"
-    className="w-[78px] h-[62px] sm:w-[94px] sm:h-[74px] shrink-0 select-none"
-    aria-hidden="true"
-  >
-    <defs>
-      <linearGradient id="hisabWalletBody" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stopColor="#FF4D94" />
-        <stop offset="100%" stopColor="#E2136E" />
-      </linearGradient>
-      <linearGradient id="hisabWalletFlap" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stopColor="#FF75AE" />
-        <stop offset="100%" stopColor="#E2136E" />
-      </linearGradient>
-      <linearGradient id="hisabCoinGold" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stopColor="#FDE68A" />
-        <stop offset="55%" stopColor="#FBBF24" />
-        <stop offset="100%" stopColor="#D97706" />
-      </linearGradient>
-    </defs>
+interface SpendableBalanceCardProps {
+  lang: 'bn' | 'en';
+  isEn: boolean;
+  isCurrentMonth: boolean;
+  isBalanceHidden: boolean;
+  onToggleBalanceHidden: () => void;
+  totalAccountBalance: number;
+  totalWithReserve: number;
+  balances: Record<AccountId | ReserveAccountId, number>;
+  onOpenHistory: (account: AccountId | ReserveAccountId | 'all') => void;
+  onOpenReserveMove: (mode: 'deposit' | 'withdraw') => void;
+}
 
-    {/* Celebration rays */}
-    <path
-      d="M16 17 L24 25 M10 30 L21 32 M17 42 L25 38"
-      stroke="#F472B6"
-      strokeWidth="3.2"
-      strokeLinecap="round"
-    />
+const getCashAccountTileTheme = (accId: CashAccountId) => {
+  switch (accId) {
+    case 'bkash':
+      return {
+        Icon: Smartphone,
+        badgeClass: 'bg-[#FF4D94]/25 border-[#FF8EC0]/40 text-[#FFE4F0]',
+      };
+    case 'bank':
+      return {
+        Icon: Landmark,
+        badgeClass: 'bg-[#38BDF8]/22 border-[#7DD3FC]/35 text-[#D8F1FF]',
+      };
+    case 'cash':
+      return {
+        Icon: Banknote,
+        badgeClass: 'bg-[#34D399]/22 border-[#6EE7B7]/35 text-[#CCFBE5]',
+      };
+    default:
+      return {
+        Icon: Wallet,
+        badgeClass: 'bg-white/20 border-white/30 text-white',
+      };
+  }
+};
 
-    {/* Soft floor shadow */}
-    <ellipse cx="64" cy="81" rx="34" ry="5" fill="#E2136E" fillOpacity="0.14" />
+const SpendableBalanceCard: React.FC<SpendableBalanceCardProps> = ({
+  lang,
+  isEn,
+  isCurrentMonth,
+  isBalanceHidden,
+  onToggleBalanceHidden,
+  totalAccountBalance,
+  totalWithReserve,
+  balances,
+  onOpenHistory,
+  onOpenReserveMove,
+}) => {
+  const shouldReduceMotion = useReducedMotion();
+  const [animatedSpendable, setAnimatedSpendable] = useState<number>(
+    shouldReduceMotion ? totalAccountBalance : 0
+  );
+  const animatedValueRef = useRef<number>(
+    shouldReduceMotion ? totalAccountBalance : 0
+  );
+  const isFirstRenderRef = useRef(true);
 
-    {/* Right coin (higher) */}
-    <g transform="translate(65, 6)">
-      <circle cx="17" cy="17" r="15" fill="url(#hisabCoinGold)" stroke="#D97706" strokeWidth="1.5" />
-      <circle cx="17" cy="17" r="11.5" fill="none" stroke="#FEF3C7" strokeWidth="1.2" opacity="0.85" />
-      <text
-        x="17"
-        y="22.5"
-        textAnchor="middle"
-        fontSize="16"
-        fontWeight="700"
-        fill="#B45309"
-      >
-        ৳
-      </text>
-    </g>
+  useEffect(() => {
+    if (shouldReduceMotion) {
+      animatedValueRef.current = totalAccountBalance;
+      setAnimatedSpendable(totalAccountBalance);
+      isFirstRenderRef.current = false;
+      return;
+    }
 
-    {/* Left coin (tucked) */}
-    <g transform="translate(38, 16)">
-      <circle cx="16" cy="16" r="14.5" fill="url(#hisabCoinGold)" stroke="#D97706" strokeWidth="1.5" />
-      <circle cx="16" cy="16" r="11" fill="none" stroke="#FEF3C7" strokeWidth="1.2" opacity="0.85" />
-      <text
-        x="16"
-        y="21.5"
-        textAnchor="middle"
-        fontSize="15.5"
-        fontWeight="700"
-        fill="#B45309"
-      >
-        ৳
-      </text>
-    </g>
+    const from = isFirstRenderRef.current ? 0 : animatedValueRef.current;
+    const to = totalAccountBalance;
+    const duration = isFirstRenderRef.current ? 0.55 : 0.4;
+    isFirstRenderRef.current = false;
 
-    {/* Wallet back pocket */}
-    <rect
-      x="30"
-      y="32"
-      width="68"
-      height="44"
-      rx="11"
-      transform="rotate(-9 64 54)"
-      fill="#C80F5E"
-    />
+    if (from === to) {
+      animatedValueRef.current = to;
+      setAnimatedSpendable(to);
+      return;
+    }
 
-    {/* Wallet main front body */}
-    <g transform="rotate(-9 64 56)">
-      <rect x="30" y="34" width="68" height="44" rx="11" fill="url(#hisabWalletBody)" />
-      {/* Stitched trim */}
-      <rect
-        x="34"
-        y="38"
-        width="60"
-        height="36"
-        rx="8"
-        fill="none"
-        stroke="#FFFFFF"
-        strokeOpacity="0.65"
-        strokeWidth="1.2"
-        strokeDasharray="3 2.5"
+    const hasFractional = Math.abs(to % 1) > 0.001;
+    const controls = animate(from, to, {
+      duration,
+      ease: [0.16, 1, 0.3, 1],
+      onUpdate: (latest) => {
+        const nextVal = hasFractional ? roundMoney(latest) : Math.round(latest);
+        animatedValueRef.current = nextVal;
+        setAnimatedSpendable(nextVal);
+      },
+      onComplete: () => {
+        animatedValueRef.current = to;
+        setAnimatedSpendable(to);
+      },
+    });
+
+    return () => controls.stop();
+  }, [totalAccountBalance, shouldReduceMotion]);
+
+  const targetFormatted = formatTaka(totalAccountBalance, { lang });
+  const heroTextSizeClass =
+    targetFormatted.length >= 15
+      ? 'text-[24px] sm:text-[30px]'
+      : targetFormatted.length >= 12
+        ? 'text-[28px] sm:text-[34px]'
+        : 'text-[32px] sm:text-[38px]';
+
+  const reserveValue = Math.max(0, roundMoney(balances.reserve || 0));
+  const reserveRatio =
+    totalWithReserve > 0 && reserveValue > 0
+      ? Math.min(1, Math.max(0, reserveValue / totalWithReserve))
+      : 0;
+  const reserveBarScale = isBalanceHidden
+    ? 0
+    : reserveRatio > 0
+      ? Math.max(0.03, reserveRatio)
+      : 0;
+  const reserveShareLabel =
+    reserveRatio <= 0
+      ? formatPercent(0, lang)
+      : reserveRatio * 100 < 1
+        ? isEn
+          ? '<1%'
+          : '<১%'
+        : formatPercent(Math.round(reserveRatio * 100), lang);
+
+  const maskTransition = {
+    duration: shouldReduceMotion ? 0 : 0.16,
+    ease: [0.16, 1, 0.3, 1] as const,
+  };
+
+  return (
+    <section
+      aria-label={isEn ? 'Spendable Balance' : 'খরচযোগ্য ব্যালেন্স'}
+      className="relative overflow-hidden rounded-[26px] border border-white/[0.16] bg-[linear-gradient(135deg,#4A0832_0%,#6E0B46_46%,#A81054_82%,#D11367_100%)] p-4 sm:p-5 text-white shadow-[0_18px_38px_-12px_rgba(90,10,60,0.48),0_6px_16px_-4px_rgba(226,19,110,0.24),inset_0_1px_0_rgba(255,255,255,0.22),inset_0_-1px_0_rgba(0,0,0,0.18)] space-y-4"
+    >
+      {/* Soft layered radial glow & edge sheen */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-14 -right-12 w-44 h-44 rounded-full bg-[#FF6BA8]/22 blur-2xl"
       />
-      {/* Top pocket crease */}
-      <path
-        d="M32 41 Q64 36 96 41"
-        fill="none"
-        stroke="#FF9EC6"
-        strokeOpacity="0.45"
-        strokeWidth="1.4"
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -bottom-16 -left-10 w-44 h-44 rounded-full bg-[#2E041E]/45 blur-2xl"
       />
-      {/* Side strap clasp */}
-      <rect x="78" y="47" width="24" height="16" rx="8" fill="url(#hisabWalletFlap)" stroke="#FCE7F3" strokeOpacity="0.6" strokeWidth="1" />
-      <circle cx="87" cy="55" r="4.2" fill="#374151" stroke="#E5E7EB" strokeWidth="1" />
-    </g>
-  </svg>
-);
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-white/35 to-transparent"
+      />
+
+      {/* Header row + Hero amount (separated vertically so emblem never collides with large numbers) */}
+      <div className="relative space-y-1.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
+            <span className="text-[13px] sm:text-sm font-semibold text-white/90 tracking-tight whitespace-nowrap">
+              {isEn ? 'Spendable Balance' : 'খরচযোগ্য ব্যালেন্স'}
+            </span>
+            <button
+              type="button"
+              onClick={onToggleBalanceHidden}
+              aria-pressed={isBalanceHidden}
+              aria-label={
+                isBalanceHidden
+                  ? isEn
+                    ? 'Show balance'
+                    : 'ব্যালেন্স দেখুন'
+                  : isEn
+                    ? 'Hide balance'
+                    : 'ব্যালেন্স লুকান'
+              }
+              className="min-h-[44px] min-w-[44px] -my-2.5 -mx-1.5 flex items-center justify-center rounded-xl text-white/85 hover:text-white hover:bg-white/10 active:scale-95 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            >
+              {isBalanceHidden ? (
+                <EyeOff className="w-4 h-4" />
+              ) : (
+                <Eye className="w-4 h-4" />
+              )}
+            </button>
+            {!isCurrentMonth && (
+              <span className="text-[11px] font-medium text-[#FFD6E8] whitespace-nowrap">
+                · {isEn ? "Today's Live Balance" : 'আজকের লাইভ ব্যালেন্স'}
+              </span>
+            )}
+          </div>
+
+          <div
+            aria-hidden="true"
+            className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-white/[0.12] border border-white/25 backdrop-blur-md shadow-[0_0_22px_rgba(255,107,168,0.34),inset_0_1px_0_rgba(255,255,255,0.28)] flex items-center justify-center shrink-0"
+          >
+            <Wallet
+              className="w-[18px] h-[18px] sm:w-5 sm:h-5 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.2)]"
+              strokeWidth={1.9}
+            />
+          </div>
+        </div>
+
+        {/* Hero Spendable Amount */}
+        <div className="min-h-[38px] sm:min-h-[44px] flex items-center">
+          <AnimatePresence mode="wait" initial={false}>
+            {isBalanceHidden ? (
+              <motion.p
+                key="hero-hidden"
+                initial={shouldReduceMotion ? false : { opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={shouldReduceMotion ? undefined : { opacity: 0, y: -4 }}
+                transition={maskTransition}
+                className={`${heroTextSizeClass} font-extrabold tracking-wider tabular-nums leading-none text-white whitespace-nowrap`}
+              >
+                ৳ ••••••
+              </motion.p>
+            ) : (
+              <motion.p
+                key="hero-visible"
+                initial={shouldReduceMotion ? false : { opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={shouldReduceMotion ? undefined : { opacity: 0, y: -4 }}
+                transition={maskTransition}
+                className={`${heroTextSizeClass} font-extrabold tracking-tight tabular-nums leading-none whitespace-nowrap ${
+                  totalAccountBalance < 0 ? 'text-[#FECACA]' : 'text-white'
+                }`}
+              >
+                {formatTaka(animatedSpendable, { lang })}
+              </motion.p>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {/* Secondary Reserve & Total + Share Progress Bar (tap opens Reserve history) */}
+        <button
+          type="button"
+          onClick={() => onOpenHistory('reserve')}
+          aria-label={
+            isEn
+              ? 'View Reserve account history'
+              : 'রিজার্ভ অ্যাকাউন্টের বিস্তারিত দেখুন'
+          }
+          className="w-full text-left rounded-[14px] px-2.5 py-2 -mx-0.5 bg-black/12 hover:bg-black/18 border border-white/[0.08] transition-colors active:scale-[0.995] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+        >
+          <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+            <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="inline-flex items-center gap-1 text-white/85 whitespace-nowrap">
+                <Shield className="w-3 h-3 text-[#7EFCE0] shrink-0" />
+                <span>{isEn ? 'Reserve:' : 'রিজার্ভ:'}</span>
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.strong
+                    key={isBalanceHidden ? 'res-hidden' : 'res-visible'}
+                    initial={shouldReduceMotion ? false : { opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={shouldReduceMotion ? undefined : { opacity: 0 }}
+                    transition={maskTransition}
+                    className={`font-bold ${
+                      balances.reserve < 0 ? 'text-[#FECACA]' : 'text-[#7EFCE0]'
+                    }`}
+                  >
+                    {isBalanceHidden ? '••••' : formatTaka(balances.reserve, { lang })}
+                  </motion.strong>
+                </AnimatePresence>
+              </span>
+              <span className="text-white/40" aria-hidden="true">
+                ·
+              </span>
+              <span className="inline-flex items-center gap-1 text-white/85 whitespace-nowrap">
+                <span>{isEn ? 'Total:' : 'মোট:'}</span>
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.strong
+                    key={isBalanceHidden ? 'tot-hidden' : 'tot-visible'}
+                    initial={shouldReduceMotion ? false : { opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={shouldReduceMotion ? undefined : { opacity: 0 }}
+                    transition={maskTransition}
+                    className="font-semibold text-white"
+                  >
+                    {isBalanceHidden ? '••••' : formatTaka(totalWithReserve, { lang })}
+                  </motion.strong>
+                </AnimatePresence>
+              </span>
+            </div>
+
+            <span className="text-[11px] font-semibold text-[#99F6E4] whitespace-nowrap shrink-0 tabular-nums">
+              {isBalanceHidden ? '••%' : reserveShareLabel}
+            </span>
+          </div>
+
+          <div
+            aria-hidden="true"
+            className="mt-1.5 h-1.5 w-full rounded-full bg-white/15 overflow-hidden"
+          >
+            <motion.div
+              className="h-full w-full rounded-full bg-gradient-to-r from-[#5EEAD4] via-[#7EFCE0] to-[#CCFBF1] origin-left"
+              initial={false}
+              animate={{ scaleX: reserveBarScale }}
+              transition={{
+                duration: shouldReduceMotion ? 0 : 0.45,
+                ease: [0.16, 1, 0.3, 1],
+              }}
+            />
+          </div>
+        </button>
+      </div>
+
+      {/* Tertiary Account Tiles: Frosted Glassmorphism, Horizontal Scroll Ready */}
+      <div
+        role="list"
+        aria-label={isEn ? 'Spendable Accounts' : 'খরচযোগ্য অ্যাকাউন্ট'}
+        className="relative flex items-stretch gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory py-0.5"
+      >
+        {CASH_ACCOUNTS.map((accId) => {
+          const { Icon, badgeClass } = getCashAccountTileTheme(accId);
+          const accBalance = balances[accId] || 0;
+          const accFormatted = formatTaka(accBalance, { lang });
+          const tileAmtSize =
+            accFormatted.length >= 10
+              ? 'text-[11.5px] sm:text-[13px]'
+              : 'text-[13px] sm:text-sm';
+
+          return (
+            <motion.button
+              key={accId}
+              role="listitem"
+              type="button"
+              onClick={() => onOpenHistory(accId)}
+              whileTap={shouldReduceMotion ? undefined : { scale: 0.97 }}
+              transition={{ duration: 0.12 }}
+              className="flex-1 min-w-[92px] sm:min-w-[100px] shrink-0 snap-start min-h-[72px] rounded-[16px] bg-white/[0.11] hover:bg-white/[0.17] backdrop-blur-md border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] px-2 py-2.5 sm:px-3 text-left flex flex-col justify-between transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            >
+              <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className={`w-4 h-4 sm:w-5 sm:h-5 rounded-[6px] border flex items-center justify-center shrink-0 ${badgeClass}`}
+                >
+                  <Icon className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                </span>
+                <span className="text-[10.5px] sm:text-xs font-semibold text-white/90 whitespace-nowrap truncate">
+                  {getAccountLabel(accId, lang)}
+                </span>
+              </div>
+
+              <div className="mt-2 min-h-[18px] flex items-center">
+                <AnimatePresence mode="wait" initial={false}>
+                  {isBalanceHidden ? (
+                    <motion.p
+                      key={`${accId}-hidden`}
+                      initial={shouldReduceMotion ? false : { opacity: 0, y: 2 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={shouldReduceMotion ? undefined : { opacity: 0, y: -2 }}
+                      transition={maskTransition}
+                      className="text-[13px] sm:text-sm font-bold tracking-wider tabular-nums text-white/95 whitespace-nowrap"
+                    >
+                      ••••
+                    </motion.p>
+                  ) : (
+                    <motion.p
+                      key={`${accId}-visible`}
+                      initial={shouldReduceMotion ? false : { opacity: 0, y: 2 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={shouldReduceMotion ? undefined : { opacity: 0, y: -2 }}
+                      transition={maskTransition}
+                      className={`${tileAmtSize} font-bold tabular-nums whitespace-nowrap ${
+                        accBalance < 0 ? 'text-[#FECACA]' : 'text-white'
+                      }`}
+                    >
+                      {accFormatted}
+                    </motion.p>
+                  )}
+                </AnimatePresence>
+              </div>
+            </motion.button>
+          );
+        })}
+      </div>
+
+      {/* Reserve Actions Row (min 44px tap targets + press animation) */}
+      <div className="relative grid grid-cols-2 gap-2.5">
+        <motion.button
+          type="button"
+          onClick={() => onOpenReserveMove('deposit')}
+          whileTap={shouldReduceMotion ? undefined : { scale: 0.97 }}
+          transition={{ duration: 0.12 }}
+          className="min-h-[44px] px-3 rounded-[14px] bg-white/[0.13] hover:bg-white/[0.20] active:bg-white/[0.24] border border-white/[0.20] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+        >
+          <ArrowDownLeft className="w-4 h-4 text-[#7EFCE0] shrink-0" />
+          <span className="whitespace-nowrap truncate">
+            {isEn ? 'Add Reserve' : 'রিজার্ভে রাখুন'}
+          </span>
+        </motion.button>
+
+        <motion.button
+          type="button"
+          onClick={() => onOpenReserveMove('withdraw')}
+          whileTap={shouldReduceMotion ? undefined : { scale: 0.97 }}
+          transition={{ duration: 0.12 }}
+          className="min-h-[44px] px-3 rounded-[14px] bg-white/[0.13] hover:bg-white/[0.20] active:bg-white/[0.24] border border-white/[0.20] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+        >
+          <ArrowUpRight className="w-4 h-4 text-[#BAE6FD] shrink-0" />
+          <span className="whitespace-nowrap truncate">
+            {isEn ? 'Use Reserve' : 'রিজার্ভ থেকে নিন'}
+          </span>
+        </motion.button>
+      </div>
+    </section>
+  );
+};
 
 export const HomeView: React.FC<HomeViewProps> = ({
   data,
@@ -1341,183 +1636,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
         />
       ) : (
         <>
-          {/* 3. Hero Gradient Balance Card (#4A0A33 -> #B5155F) with 4 Glass Tiles (Spendable + Reserve) */}
-          <section
-            aria-label={isEn ? 'Total Balance & Accounts' : 'মোট ব্যালেন্স ও অ্যাকাউন্ট'}
-            className="rounded-[24px] bg-gradient-to-br from-[#4A0A33] via-[#7A104B] to-[#B5155F] text-white p-4 sm:p-5 shadow-[0_12px_28px_rgba(116,13,67,0.28)] space-y-3.5"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs sm:text-sm font-medium text-[#FFE6F1]">
-                    {isEn ? 'Spendable Balance' : 'খরচযোগ্য ব্যালেন্স'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={toggleBalanceHidden}
-                    aria-label={
-                      isBalanceHidden
-                        ? isEn
-                          ? 'Show balance'
-                          : 'ব্যালেন্স দেখুন'
-                        : isEn
-                          ? 'Hide balance'
-                          : 'ব্যালেন্স লুকান'
-                    }
-                    className="min-h-[36px] min-w-[36px] -my-1.5 flex items-center justify-center rounded-xl text-[#FFE6F1]/90 hover:text-white transition-colors"
-                  >
-                    {isBalanceHidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                  {!isCurrentMonth && (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/18 text-white whitespace-nowrap">
-                      {isEn ? "Today's Live Balance" : 'আজকের লাইভ ব্যালেন্স'}
-                    </span>
-                  )}
-                </div>
-
-                <p
-                  className={`text-[28px] sm:text-[32px] font-extrabold tracking-tight tabular-nums leading-tight ${
-                    totalAccountBalance < 0 ? 'text-[#FF8A8A]' : 'text-white'
-                  }`}
-                >
-                  {isBalanceHidden ? '৳ ••••••' : formatTaka(totalAccountBalance, { lang })}
-                </p>
-
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] sm:text-xs text-[#FFE6F1]/90 tabular-nums pt-0.5">
-                  <span>
-                    {isEn ? 'Reserve: ' : 'রিজার্ভ: '}
-                    <strong className="text-[#99F6E4]">
-                      {isBalanceHidden ? '••••' : formatTaka(balances.reserve, { lang })}
-                    </strong>
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    {isEn ? 'Total: ' : 'মোট: '}
-                    <strong className="text-white">
-                      {isBalanceHidden ? '••••' : formatTaka(totalWithReserve, { lang })}
-                    </strong>
-                  </span>
-                </div>
-              </div>
-
-              <WalletCoinsIllustration />
-            </div>
-
-            {/* Four Glass Tiles: bKash, Bank, Hand Cash, Reserve */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
-              {/* bKash */}
-              <button
-                type="button"
-                onClick={() => openHistoryModal('bkash')}
-                className="min-h-[70px] rounded-[16px] bg-white/12 border border-white/20 p-2.5 sm:p-3 text-left flex flex-col justify-between transition-transform duration-150 active:scale-[0.98] hover:bg-white/18"
-              >
-                <div className="flex items-center gap-1 min-w-0">
-                  <Smartphone className="w-3.5 h-3.5 text-[#FFE6F1] shrink-0" />
-                  <span className="text-[11px] sm:text-xs font-bold text-[#FFE6F1] truncate">
-                    {isEn ? 'bKash' : 'বিকাশ'}
-                  </span>
-                </div>
-                <p
-                  className={`mt-1.5 text-xs sm:text-sm font-bold tabular-nums truncate ${
-                    balances.bkash < 0 ? 'text-[#FF8A8A]' : 'text-white'
-                  }`}
-                >
-                  {isBalanceHidden ? '••••' : formatTaka(balances.bkash, { lang })}
-                </p>
-              </button>
-
-              {/* Bank */}
-              <button
-                type="button"
-                onClick={() => openHistoryModal('bank')}
-                className="min-h-[70px] rounded-[16px] bg-white/12 border border-white/20 p-2.5 sm:p-3 text-left flex flex-col justify-between transition-transform duration-150 active:scale-[0.98] hover:bg-white/18"
-              >
-                <div className="flex items-center gap-1 min-w-0">
-                  <Landmark className="w-3.5 h-3.5 text-[#DCE8FF] shrink-0" />
-                  <span className="text-[11px] sm:text-xs font-bold text-[#DCE8FF] truncate">
-                    {isEn ? 'Bank' : 'ব্যাংক'}
-                  </span>
-                </div>
-                <p
-                  className={`mt-1.5 text-xs sm:text-sm font-bold tabular-nums truncate ${
-                    balances.bank < 0 ? 'text-[#FF8A8A]' : 'text-white'
-                  }`}
-                >
-                  {isBalanceHidden ? '••••' : formatTaka(balances.bank, { lang })}
-                </p>
-              </button>
-
-              {/* Cash */}
-              <button
-                type="button"
-                onClick={() => openHistoryModal('cash')}
-                className="min-h-[70px] rounded-[16px] bg-white/12 border border-white/20 p-2.5 sm:p-3 text-left flex flex-col justify-between transition-transform duration-150 active:scale-[0.98] hover:bg-white/18"
-              >
-                <div className="flex items-center gap-1 min-w-0">
-                  <Wallet className="w-3.5 h-3.5 text-[#D9F7E7] shrink-0" />
-                  <span className="text-[11px] sm:text-xs font-bold text-[#D9F7E7] truncate">
-                    {isEn ? 'Hand Cash' : 'হাতে নগদ'}
-                  </span>
-                </div>
-                <p
-                  className={`mt-1.5 text-xs sm:text-sm font-bold tabular-nums truncate ${
-                    balances.cash < 0 ? 'text-[#FF8A8A]' : 'text-white'
-                  }`}
-                >
-                  {isBalanceHidden ? '••••' : formatTaka(balances.cash, { lang })}
-                </p>
-              </button>
-
-              {/* Reserve */}
-              <button
-                type="button"
-                onClick={() => openHistoryModal('reserve')}
-                className="min-h-[70px] rounded-[16px] bg-teal-400/18 border border-teal-200/35 p-2.5 sm:p-3 text-left flex flex-col justify-between transition-transform duration-150 active:scale-[0.98] hover:bg-teal-400/26"
-              >
-                <div className="flex items-center gap-1 min-w-0">
-                  <Shield className="w-3.5 h-3.5 text-[#99F6E4] shrink-0" />
-                  <span className="text-[11px] sm:text-xs font-bold text-[#CCFBF1] truncate">
-                    {isEn ? 'Reserve' : 'রিজার্ভ'}
-                  </span>
-                </div>
-                <p
-                  className={`mt-1.5 text-xs sm:text-sm font-bold tabular-nums truncate ${
-                    balances.reserve < 0 ? 'text-[#FF8A8A]' : 'text-white'
-                  }`}
-                >
-                  {isBalanceHidden ? '••••' : formatTaka(balances.reserve, { lang })}
-                </p>
-              </button>
-            </div>
-
-            {/* Reserve quick Move in / Move out bar */}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  if (!isInDialogCloseCooldown()) {
-                    setActiveDialog({ kind: 'reserve_move', mode: 'deposit' });
-                  }
-                }}
-                className="min-h-[44px] px-3 rounded-[14px] bg-white/14 hover:bg-white/22 border border-white/20 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <ArrowDownLeft className="w-3.5 h-3.5 text-[#99F6E4] shrink-0" />
-                <span className="truncate">{isEn ? 'Move into reserve' : 'রিজার্ভে রাখুন'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!isInDialogCloseCooldown()) {
-                    setActiveDialog({ kind: 'reserve_move', mode: 'withdraw' });
-                  }
-                }}
-                className="min-h-[44px] px-3 rounded-[14px] bg-white/14 hover:bg-white/22 border border-white/20 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <ArrowUpRight className="w-3.5 h-3.5 text-[#BAE6FD] shrink-0" />
-                <span className="truncate">{isEn ? 'Move out of reserve' : 'রিজার্ভ থেকে নিন'}</span>
-              </button>
-            </div>
-          </section>
+          {/* 3. Redesigned Fintech Spendable Balance Card */}
+          <SpendableBalanceCard
+            lang={lang}
+            isEn={isEn}
+            isCurrentMonth={isCurrentMonth}
+            isBalanceHidden={isBalanceHidden}
+            onToggleBalanceHidden={toggleBalanceHidden}
+            totalAccountBalance={totalAccountBalance}
+            totalWithReserve={totalWithReserve}
+            balances={balances}
+            onOpenHistory={openHistoryModal}
+            onOpenReserveMove={(mode) => {
+              if (!isInDialogCloseCooldown()) {
+                setActiveDialog({ kind: 'reserve_move', mode });
+              }
+            }}
+          />
 
           {/* 4. Three Compact Action Cards: Add Expense, Add Income, Transfer */}
           <section
