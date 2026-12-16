@@ -128,6 +128,15 @@ function renderEmptyError(root: HTMLElement): void {
   wireCloseButton();
 }
 
+/** Real (laid out) content height versus the space available in each mounted page body. */
+function measurePageFill(pages: HTMLElement[]): { real: number; avail: number }[] {
+  return pages.map((pageEl) => {
+    const body = pageEl.querySelector('.report-page-body') as HTMLElement | null;
+    const doc = body?.querySelector('.report-document') as HTMLElement | null;
+    return { real: doc ? doc.offsetHeight : 0, avail: body ? body.clientHeight : 0 };
+  });
+}
+
 function mountHiddenPagesRenderHost(
   container: HTMLElement,
   pages: HTMLElement[]
@@ -308,16 +317,46 @@ async function renderReportFromHash(): Promise<void> {
 
   // Wait for bundled Noto Sans Bengali fonts + SVGs before measuring page breaks
   await waitForReportAssetsAndFonts();
-  const paginated = paginateReportHtml(report.bodyHtml, report.lang);
+  let paginated = paginateReportHtml(report.bodyHtml, report.lang);
+
+  if (pagesStack) {
+    activeResizeCleanup = mountHiddenPagesRenderHost(pagesStack, paginated.pages);
+
+    // Some Android WebViews measure the off-screen sandbox taller than the real layout,
+    // which leaves blank space at the bottom of pages. Compare the measured heights with
+    // the real mounted heights and, if they differ, paginate again with a correction.
+    const realRatios = measurePageFill(paginated.pages)
+      .map((fill, i) =>
+        paginated.measuredPageHeights[i] > 150 ? fill.real / paginated.measuredPageHeights[i] : null
+      )
+      .filter((r): r is number => r !== null)
+      .sort((a, b) => a - b);
+    const medianRatio = realRatios.length > 0 ? realRatios[Math.floor(realRatios.length / 2)] : 1;
+
+    if (paginated.pageCount > 1 && medianRatio < 0.94) {
+      const retry = paginateReportHtml(report.bodyHtml, report.lang, {
+        measureScale: Math.max(0.5, medianRatio),
+      });
+      if (retry.pageCount < paginated.pageCount) {
+        activeResizeCleanup?.();
+        activeResizeCleanup = null;
+        const trialCleanup = mountHiddenPagesRenderHost(pagesStack, retry.pages);
+        const overflows = measurePageFill(retry.pages).some((fill) => fill.real > fill.avail + 1);
+        if (!overflows) {
+          paginated = retry;
+          activeResizeCleanup = trialCleanup;
+        } else {
+          trialCleanup();
+          activeResizeCleanup = mountHiddenPagesRenderHost(pagesStack, paginated.pages);
+        }
+      }
+    }
+  }
 
   if (pageCountLabel) {
     pageCountLabel.textContent = isEn
       ? `${paginated.pageCount} ${paginated.pageCount === 1 ? 'page' : 'pages'}`
       : `${formatDigits(paginated.pageCount, 'bn')}টি পেজ`;
-  }
-
-  if (pagesStack) {
-    activeResizeCleanup = mountHiddenPagesRenderHost(pagesStack, paginated.pages);
   }
 
   const setStatus = (

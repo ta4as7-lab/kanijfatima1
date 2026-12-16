@@ -271,7 +271,7 @@ h3,
   justify-content: space-between;
   align-items: baseline;
   gap: 8px;
-  margin: 14px 0 8px 0;
+  margin: 10px 0 6px 0;
   padding-bottom: 4px;
   border-bottom: 1.5px solid #cbd5e1;
   font-size: 16px;
@@ -397,6 +397,10 @@ h3,
   vertical-align: top;
   font-variant-numeric: tabular-nums;
 }
+
+.report-document table.report-compact th { padding: 5px 8px; }
+.report-document table.report-compact td { padding: 4px 8px; }
+.report-document .report-subcat { color: #64748b; font-size: 11.5px; }
 
 .report-document tbody tr:nth-child(even) td {
   background: #f8fafc;

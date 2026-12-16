@@ -1274,8 +1274,14 @@ function renderDailyFromPayload(
           return `
             <tr>
               <td style="white-space:nowrap;">${escapeHtml(hhmm)}</td>
-              <td>${escapeHtml(resolveCatMapLabel(e.c, lang, payload.cats))}</td>
-              <td>${escapeHtml(resolveSubCatMapLabel(e.c, e.sc, lang, payload.subCats))}</td>
+              <td>${escapeHtml(resolveCatMapLabel(e.c, lang, payload.cats))}${
+                (() => {
+                  const subLabel = resolveSubCatMapLabel(e.c, e.sc, lang, payload.subCats);
+                  return subLabel
+                    ? `<span class="report-subcat"> › ${escapeHtml(subLabel)}</span>`
+                    : '';
+                })()
+              }</td>
               ${payload.n ? `<td>${noteCellHtml}</td>` : ''}
               <td style="white-space:nowrap;">${escapeHtml(getAccountLabel(e.a || 'cash', lang))}</td>
               <td class="num" style="font-weight:700;">${escapeHtml(formatTaka(e.amt, { lang }))}</td>
@@ -1284,15 +1290,6 @@ function renderDailyFromPayload(
         })
         .join('');
 
-      const colspan = payload.n ? 5 : 4;
-      const entryCountText = formatCountUnit(
-        dayEntries.length,
-        'entry',
-        'entries',
-        'এন্ট্রি',
-        lang
-      );
-
       return `
         <h2 class="report-section-heading">
           <span>${escapeHtml(formatBengaliDate(dateIso, false, lang))}</span>
@@ -1300,33 +1297,24 @@ function renderDailyFromPayload(
             formatTaka(daySum, { lang })
           )}</span>
         </h2>
-        <table>
+        <table class="report-compact">
           <thead>
             <tr>
-              <th style="width:10%;">${escapeHtml(isEn ? 'Time' : 'সময়')}</th>
-              <th style="width:${payload.n ? '16%' : '26%'};">${escapeHtml(
+              <th style="width:${payload.n ? '10%' : '12%'};">${escapeHtml(isEn ? 'Time' : 'সময়')}</th>
+              <th style="width:${payload.n ? '31%' : '42%'};">${escapeHtml(
                 isEn ? 'Category' : 'ক্যাটাগরি'
               )}</th>
-              <th style="width:${payload.n ? '16%' : '24%'};">${escapeHtml(
-                isEn ? 'Sub-category' : 'উপ-ক্যাটাগরি'
-              )}</th>
-              ${payload.n ? `<th style="width:28%;">${escapeHtml(isEn ? 'Note' : 'নোট')}</th>` : ''}
-              <th style="width:${payload.n ? '13%' : '18%'};">${escapeHtml(
+              ${payload.n ? `<th style="width:27%;">${escapeHtml(isEn ? 'Note' : 'নোট')}</th>` : ''}
+              <th style="width:${payload.n ? '14%' : '20%'};">${escapeHtml(
                 isEn ? 'Account' : 'অ্যাকাউন্ট'
               )}</th>
-              <th class="num" style="width:${payload.n ? '17%' : '22%'};">${escapeHtml(
+              <th class="num" style="width:${payload.n ? '18%' : '26%'};">${escapeHtml(
                 isEn ? 'Amount' : 'পরিমাণ'
               )}</th>
             </tr>
           </thead>
           <tbody>
             ${rowsHtml}
-            <tr class="totals">
-              <td colspan="${colspan}">${escapeHtml(
-                isEn ? `Day Subtotal (${entryCountText})` : `দিনের উপমোট (${entryCountText})`
-              )}</td>
-              <td class="num" style="color:#0F766E;">${escapeHtml(formatTaka(daySum, { lang }))}</td>
-            </tr>
           </tbody>
         </table>
       `;
@@ -1349,7 +1337,7 @@ function renderDailyFromPayload(
       ${summaryHtml}
       ${catCardHtml}
       ${daySectionsHtml}
-      ${grandBannerHtml}
+      ${byDay.size > 1 ? grandBannerHtml : ''}
       ${renderFooterHtml(generatedLabel, lang)}
     </div>
   `;

@@ -8,7 +8,20 @@ export const PAGE_CONTENT_WIDTH = A4_PAGE_WIDTH - PAGE_PADDING_PX * 2; // 704px
 export interface PaginatedReportResult {
   pages: HTMLElement[];
   pageCount: number;
+  /** Raw (unscaled) height the paginator measured for each page body, in px. */
+  measuredPageHeights: number[];
 }
+
+export interface PaginateOptions {
+  /**
+   * Multiplier applied to every height the paginator measures (0.4 - 1).
+   * Used to correct engines (some Android WebViews) whose off-screen measurements
+   * come out larger than the real layout, which would leave blank space on pages.
+   */
+  measureScale?: number;
+}
+
+let activeMeasureScale = 1;
 
 function buildPageNumberLabel(pageNum: number, totalPages: number, lang: Language): string {
   const numStr = formatDigits(pageNum, lang);
@@ -158,8 +171,12 @@ function buildSandboxPageShell(
   return { sandbox, maxBodyHeight, probeDoc };
 }
 
-function measureProbeHeight(probeDoc: HTMLDivElement): number {
+function measureRawProbeHeight(probeDoc: HTMLDivElement): number {
   return Math.ceil(probeDoc.getBoundingClientRect().height);
+}
+
+function measureProbeHeight(probeDoc: HTMLDivElement): number {
+  return Math.ceil(measureRawProbeHeight(probeDoc) * activeMeasureScale);
 }
 
 /**
@@ -168,6 +185,19 @@ function measureProbeHeight(probeDoc: HTMLDivElement): number {
  * cutting a table row, chart, card, or section heading from its first row.
  */
 export function paginateReportHtml(
+  bodyHtml: string,
+  lang: Language,
+  options: PaginateOptions = {}
+): PaginatedReportResult {
+  activeMeasureScale = Math.min(1, Math.max(0.4, options.measureScale ?? 1));
+  try {
+    return paginateReportHtmlInternal(bodyHtml, lang);
+  } finally {
+    activeMeasureScale = 1;
+  }
+}
+
+function paginateReportHtmlInternal(
   bodyHtml: string,
   lang: Language
 ): PaginatedReportResult {
@@ -191,9 +221,11 @@ export function paginateReportHtml(
   );
 
   const pageBodyHtmlList: string[] = [];
+  const measuredPageHeights: number[] = [];
 
   const flushCurrentPage = () => {
     if (probeDoc.children.length === 0) return;
+    measuredPageHeights.push(measureRawProbeHeight(probeDoc));
     pageBodyHtmlList.push(probeDoc.innerHTML);
     probeDoc.innerHTML = '';
   };
@@ -313,6 +345,7 @@ export function paginateReportHtml(
 
   if (pageBodyHtmlList.length === 0) {
     pageBodyHtmlList.push('');
+    measuredPageHeights.push(0);
   }
 
   const totalPages = pageBodyHtmlList.length;
@@ -348,5 +381,6 @@ export function paginateReportHtml(
   return {
     pages,
     pageCount: totalPages,
+    measuredPageHeights,
   };
 }
