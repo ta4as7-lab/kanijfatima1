@@ -370,8 +370,10 @@ export function renderSummaryCardsHtml(
         (c) => `
       <div class="card ${c.highlight ? 'highlight' : ''}">
         <div class="report-card-label">${escapeHtml(c.label)}</div>
-        <div class="report-card-value" style="color:${c.color || '#0F172A'};">${escapeHtml(c.value)}</div>
-        ${c.sub ? `<div class="report-card-sub">${escapeHtml(c.sub)}</div>` : ''}
+        <div class="report-card-value-row">
+          <span class="report-card-value" style="color:${c.color || '#0F172A'};">${escapeHtml(c.value)}</span>
+          ${c.sub ? `<span class="report-card-sub">${escapeHtml(c.sub)}</span>` : ''}
+        </div>
       </div>
     `
       )

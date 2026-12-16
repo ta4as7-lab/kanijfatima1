@@ -192,7 +192,7 @@ h3,
   background: #f8fafc;
   border: 1px solid #cbd5e1;
   border-radius: 8px;
-  padding: 10px 12px;
+  padding: 7px 10px;
   width: 100%;
   break-inside: avoid;
   page-break-inside: avoid;
@@ -246,7 +246,7 @@ h3,
   font-size: 11px;
   font-weight: 600;
   color: #475569;
-  margin-bottom: 3px;
+  margin-bottom: 1px;
   line-height: 1.35;
 }
 
@@ -264,6 +264,17 @@ h3,
   color: #475569;
   margin-top: 2px;
   line-height: 1.35;
+}
+
+.report-card-value-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 6px;
+}
+
+.report-card-value-row .report-card-sub {
+  margin-top: 0;
 }
 
 .report-section-heading {

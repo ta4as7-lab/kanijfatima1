@@ -1337,7 +1337,7 @@ function renderDailyFromPayload(
       ${summaryHtml}
       ${catCardHtml}
       ${daySectionsHtml}
-      ${byDay.size > 1 ? grandBannerHtml : ''}
+      ${grandBannerHtml}
       ${renderFooterHtml(generatedLabel, lang)}
     </div>
   `;

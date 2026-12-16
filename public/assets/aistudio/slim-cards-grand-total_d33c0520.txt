@@ -1,0 +1,119 @@
+diff -ruN a/src/reportViewer.css b/src/reportViewer.css
+--- a/src/reportViewer.css	2026-12-16 08:43:33.392504381 +0000
++++ b/src/reportViewer.css	2026-12-16 08:43:45.148058966 +0000
+@@ -736,7 +736,7 @@
+   background: #f8fafc;
+   border: 1px solid #cbd5e1;
+   border-radius: 8px;
+-  padding: 12px;
++  padding: 7px 10px;
+   width: 100%;
+   break-inside: avoid;
+   page-break-inside: avoid;
+@@ -790,7 +790,7 @@
+   font-size: 11px;
+   font-weight: 600;
+   color: #475569;
+-  margin-bottom: 3px;
++  margin-bottom: 1px;
+   line-height: 1.35;
+ }
+ 
+@@ -810,6 +810,17 @@
+   line-height: 1.35;
+ }
+ 
++.report-card-value-row {
++  display: flex;
++  align-items: baseline;
++  flex-wrap: wrap;
++  column-gap: 6px;
++}
++
++.report-card-value-row .report-card-sub {
++  margin-top: 0;
++}
++
+ .report-section-heading {
+   display: flex;
+   justify-content: space-between;
+@@ -985,9 +996,9 @@
+ }
+ 
+ .report-grand-banner {
+-  margin-top: 8px;
+-  margin-bottom: 14px;
+-  padding: 10px 14px;
++  margin-top: 6px;
++  margin-bottom: 10px;
++  padding: 8px 14px;
+   border-radius: 8px;
+   background: #0f766e;
+   color: #ffffff;
+diff -ruN a/src/utils/reportBuilder.ts b/src/utils/reportBuilder.ts
+--- a/src/utils/reportBuilder.ts	2026-12-16 08:43:33.389498637 +0000
++++ b/src/utils/reportBuilder.ts	2026-12-16 08:43:33.442616698 +0000
+@@ -1337,7 +1337,7 @@
+       ${summaryHtml}
+       ${catCardHtml}
+       ${daySectionsHtml}
+-      ${byDay.size > 1 ? grandBannerHtml : ''}
++      ${grandBannerHtml}
+       ${renderFooterHtml(generatedLabel, lang)}
+     </div>
+   `;
+diff -ruN a/src/utils/reportHtmlPrimitives.ts b/src/utils/reportHtmlPrimitives.ts
+--- a/src/utils/reportHtmlPrimitives.ts	2026-12-16 08:43:33.388658686 +0000
++++ b/src/utils/reportHtmlPrimitives.ts	2026-12-16 08:43:33.443085216 +0000
+@@ -370,8 +370,10 @@
+         (c) => `
+       <div class="card ${c.highlight ? 'highlight' : ''}">
+         <div class="report-card-label">${escapeHtml(c.label)}</div>
+-        <div class="report-card-value" style="color:${c.color || '#0F172A'};">${escapeHtml(c.value)}</div>
+-        ${c.sub ? `<div class="report-card-sub">${escapeHtml(c.sub)}</div>` : ''}
++        <div class="report-card-value-row">
++          <span class="report-card-value" style="color:${c.color || '#0F172A'};">${escapeHtml(c.value)}</span>
++          ${c.sub ? `<span class="report-card-sub">${escapeHtml(c.sub)}</span>` : ''}
++        </div>
+       </div>
+     `
+       )
+diff -ruN a/src/utils/reportPdfCss.ts b/src/utils/reportPdfCss.ts
+--- a/src/utils/reportPdfCss.ts	2026-12-16 08:43:33.385992161 +0000
++++ b/src/utils/reportPdfCss.ts	2026-12-16 08:43:45.148475706 +0000
+@@ -192,7 +192,7 @@
+   background: #f8fafc;
+   border: 1px solid #cbd5e1;
+   border-radius: 8px;
+-  padding: 10px 12px;
++  padding: 7px 10px;
+   width: 100%;
+   break-inside: avoid;
+   page-break-inside: avoid;
+@@ -246,7 +246,7 @@
+   font-size: 11px;
+   font-weight: 600;
+   color: #475569;
+-  margin-bottom: 3px;
++  margin-bottom: 1px;
+   line-height: 1.35;
+ }
+ 
+@@ -266,6 +266,17 @@
+   line-height: 1.35;
+ }
+ 
++.report-card-value-row {
++  display: flex;
++  align-items: baseline;
++  flex-wrap: wrap;
++  column-gap: 6px;
++}
++
++.report-card-value-row .report-card-sub {
++  margin-top: 0;
++}
++
+ .report-section-heading {
+   display: flex;
+   justify-content: space-between;
