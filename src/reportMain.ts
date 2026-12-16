@@ -337,7 +337,7 @@ async function renderReportFromHash(): Promise<void> {
       const retry = paginateReportHtml(report.bodyHtml, report.lang, {
         measureScale: Math.max(0.5, medianRatio),
       });
-      if (retry.pageCount < paginated.pageCount) {
+      if (retry.pageCount <= paginated.pageCount) {
         activeResizeCleanup?.();
         activeResizeCleanup = null;
         const trialCleanup = mountHiddenPagesRenderHost(pagesStack, retry.pages);

@@ -159,14 +159,21 @@ function buildSandboxPageShell(
   const innerPageH = A4_PAGE_HEIGHT - PAGE_PADDING_PX * 2;
   const maxBodyHeight = Math.max(240, Math.floor(innerPageH - headerH - footerH - 4));
 
-  // Build unconstrained probe body matching exact width of .report-page-body
-  const probeContainer = document.createElement('div');
-  probeContainer.style.cssText = `width: ${PAGE_CONTENT_WIDTH}px; box-sizing: border-box; background: #ffffff;`;
+  // Build the probe inside an exact replica of a real page (.report-page > .report-page-body),
+  // so it is laid out in the same context as the final rendered pages. Measuring in a
+  // free-standing block can differ on some Android WebViews (for example text autosizing is
+  // skipped inside fixed-height, overflow-hidden pages but applied to loose blocks), which
+  // makes the paginator think content is taller than it is and leaves blank space.
+  const probePage = document.createElement('section');
+  probePage.className = 'report-page';
+  const probeBody = document.createElement('div');
+  probeBody.className = 'report-page-body';
   const probeDoc = document.createElement('div');
   probeDoc.className = 'report-document';
   probeDoc.style.display = 'flow-root';
-  probeContainer.appendChild(probeDoc);
-  sandbox.appendChild(probeContainer);
+  probeBody.appendChild(probeDoc);
+  probePage.appendChild(probeBody);
+  sandbox.appendChild(probePage);
 
   return { sandbox, maxBodyHeight, probeDoc };
 }

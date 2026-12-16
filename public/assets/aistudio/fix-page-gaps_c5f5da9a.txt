@@ -1,0 +1,58 @@
+diff -ruN a/src/reportMain.ts b/src/reportMain.ts
+--- a/src/reportMain.ts	2026-12-16 08:28:28.569819330 +0000
++++ b/src/reportMain.ts	2026-12-16 08:28:28.601419420 +0000
+@@ -337,7 +337,7 @@
+       const retry = paginateReportHtml(report.bodyHtml, report.lang, {
+         measureScale: Math.max(0.5, medianRatio),
+       });
+-      if (retry.pageCount < paginated.pageCount) {
++      if (retry.pageCount <= paginated.pageCount) {
+         activeResizeCleanup?.();
+         activeResizeCleanup = null;
+         const trialCleanup = mountHiddenPagesRenderHost(pagesStack, retry.pages);
+diff -ruN a/src/reportViewer.css b/src/reportViewer.css
+--- a/src/reportViewer.css	2026-12-16 08:28:28.569469298 +0000
++++ b/src/reportViewer.css	2026-12-16 08:28:28.601621425 +0000
+@@ -1,3 +1,12 @@
++/* Never let the WebView inflate text (font boosting): it changes measured page heights */
++html,
++body,
++.report-page,
++.report-measure-sandbox {
++  -webkit-text-size-adjust: 100%;
++  text-size-adjust: 100%;
++}
++
+ /* ============================================================================
+    STANDALONE REPORT VIEWER PAGE (report.html)
+    Fixed 794x1123 A4 page frames for high-resolution PNG/JPEG image export
+diff -ruN a/src/utils/reportPaginator.ts b/src/utils/reportPaginator.ts
+--- a/src/utils/reportPaginator.ts	2026-12-16 08:28:28.568152597 +0000
++++ b/src/utils/reportPaginator.ts	2026-12-16 08:28:28.601037035 +0000
+@@ -159,14 +159,21 @@
+   const innerPageH = A4_PAGE_HEIGHT - PAGE_PADDING_PX * 2;
+   const maxBodyHeight = Math.max(240, Math.floor(innerPageH - headerH - footerH - 4));
+ 
+-  // Build unconstrained probe body matching exact width of .report-page-body
+-  const probeContainer = document.createElement('div');
+-  probeContainer.style.cssText = `width: ${PAGE_CONTENT_WIDTH}px; box-sizing: border-box; background: #ffffff;`;
++  // Build the probe inside an exact replica of a real page (.report-page > .report-page-body),
++  // so it is laid out in the same context as the final rendered pages. Measuring in a
++  // free-standing block can differ on some Android WebViews (for example text autosizing is
++  // skipped inside fixed-height, overflow-hidden pages but applied to loose blocks), which
++  // makes the paginator think content is taller than it is and leaves blank space.
++  const probePage = document.createElement('section');
++  probePage.className = 'report-page';
++  const probeBody = document.createElement('div');
++  probeBody.className = 'report-page-body';
+   const probeDoc = document.createElement('div');
+   probeDoc.className = 'report-document';
+   probeDoc.style.display = 'flow-root';
+-  probeContainer.appendChild(probeDoc);
+-  sandbox.appendChild(probeContainer);
++  probeBody.appendChild(probeDoc);
++  probePage.appendChild(probeBody);
++  sandbox.appendChild(probePage);
+ 
+   return { sandbox, maxBodyHeight, probeDoc };
+ }

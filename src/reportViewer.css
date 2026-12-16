@@ -1,3 +1,12 @@
+/* Never let the WebView inflate text (font boosting): it changes measured page heights */
+html,
+body,
+.report-page,
+.report-measure-sandbox {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 /* ============================================================================
    STANDALONE REPORT VIEWER PAGE (report.html)
    Fixed 794x1123 A4 page frames for high-resolution PNG/JPEG image export
