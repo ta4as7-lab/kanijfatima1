@@ -17,7 +17,36 @@ import {
   waitForReportAssetsAndFonts,
 } from './utils/reportImageExporter';
 import { A4_PAGE_HEIGHT, A4_PAGE_WIDTH, paginateReportHtml } from './utils/reportPaginator';
+import { ON_DEVICE_PDF_MESSAGE_TYPE } from './utils/onDevicePdf';
+import { buildPdfFromJpegPages } from './utils/simplePdf';
 import { decompressBase64UrlToPayload, extractHashDataToken } from './utils/reportPayload';
+
+/** True when this page is loaded inside the app's hidden iframe to build a PDF on the device. */
+function isEmbeddedPdfMode(): boolean {
+  try {
+    return (
+      new URLSearchParams(window.location.search).get('embed') === 'pdf' &&
+      window.parent !== window
+    );
+  } catch {
+    return false;
+  }
+}
+
+function postEmbeddedPdfMessage(
+  message: { ok: boolean; buffer?: ArrayBuffer; pageCount?: number; error?: string },
+  transfer: Transferable[] = []
+): void {
+  try {
+    window.parent.postMessage(
+      { type: ON_DEVICE_PDF_MESSAGE_TYPE, ...message },
+      window.location.origin,
+      transfer
+    );
+  } catch {
+    // ignore: parent may be gone
+  }
+}
 
 let activeImages: RenderedReportImage[] = [];
 let activeResizeCleanup: (() => void) | null = null;
@@ -78,6 +107,9 @@ function renderEmptyError(root: HTMLElement): void {
   revokeRenderedImageUrls(activeImages);
   activeImages = [];
 
+  if (isEmbeddedPdfMode()) {
+    postEmbeddedPdfMessage({ ok: false, error: 'Report data could not be loaded' });
+  }
   document.documentElement.lang = 'bn';
   document.title = 'Amar Hisab — Report Not Found';
   root.innerHTML = `
@@ -409,11 +441,13 @@ async function renderReportFromHash(): Promise<void> {
               const origLabel = btn.textContent;
               btn.textContent = res.status === 'shared' ? 'শেয়ার হয়েছে' : 'সেভ হয়েছে';
               const detail =
-                res.status === 'saved' && res.path
-                  ? `সেভ হয়েছে — ${res.path}`
-                  : res.status === 'shared'
-                    ? 'শেয়ার মেনুতে দেওয়া হয়েছে, কোথায় সেভ করবেন বেছে নিন।'
-                    : `সেভ হয়েছে (${item.fileName})।`;
+                res.status === 'saved' && res.location === 'app'
+                  ? 'অ্যাপের ভেতরে সেভ হয়েছে (সেটিংস > সেভ করা ফাইল)।'
+                  : res.status === 'saved' && res.path
+                    ? `সেভ হয়েছে — ${res.path}`
+                    : res.status === 'shared'
+                      ? 'শেয়ার মেনুতে দেওয়া হয়েছে, কোথায় সেভ করবেন বেছে নিন।'
+                      : `সেভ হয়েছে (${item.fileName})।`;
               setStatus('success', `<div>${escapeText(detail)}</div>`);
               setTimeout(() => {
                 btn.textContent = origLabel || 'ডাউনলোড';
@@ -541,11 +575,13 @@ async function renderReportFromHash(): Promise<void> {
       );
       const fallbackZip = `${normalizeHisabFilePrefix(report.filenameBase)}.zip`;
       const detail =
-        result.status === 'saved' && result.path
-          ? `সেভ হয়েছে — ${result.path}`
-          : result.status === 'shared'
-            ? 'ZIP শেয়ার মেনুতে দেওয়া হয়েছে, কোথায় সেভ করবেন বেছে নিন।'
-            : `সেভ হয়েছে (${zipName || fallbackZip})।`;
+        result.status === 'saved' && result.location === 'app'
+          ? 'অ্যাপের ভেতরে সেভ হয়েছে (সেটিংস > সেভ করা ফাইল)।'
+          : result.status === 'saved' && result.path
+            ? `সেভ হয়েছে — ${result.path}`
+            : result.status === 'shared'
+              ? 'ZIP শেয়ার মেনুতে দেওয়া হয়েছে, কোথায় সেভ করবেন বেছে নিন।'
+              : `সেভ হয়েছে (${zipName || fallbackZip})।`;
       setStatus('success', `<div>${escapeText(detail)}</div>`);
       zipBtn.textContent = result.status === 'shared' ? 'শেয়ার হয়েছে' : 'সেভ হয়েছে';
       setTimeout(() => {
@@ -570,11 +606,13 @@ async function renderReportFromHash(): Promise<void> {
         const res = await saveRenderedBlob(activeImages[0].blob, activeImages[0].fileName);
         if (res.status === 'saved' || res.status === 'downloaded' || res.status === 'shared') {
           const detail =
-            res.status === 'saved' && res.path
-              ? `সেভ হয়েছে — ${res.path}`
-              : res.status === 'shared'
-                ? 'শেয়ার মেনুতে দেওয়া হয়েছে, কোথায় সেভ করবেন বেছে নিন।'
-                : `সেভ হয়েছে (${activeImages[0].fileName})।`;
+            res.status === 'saved' && res.location === 'app'
+              ? 'অ্যাপের ভেতরে সেভ হয়েছে (সেটিংস > সেভ করা ফাইল)।'
+              : res.status === 'saved' && res.path
+                ? `সেভ হয়েছে — ${res.path}`
+                : res.status === 'shared'
+                  ? 'শেয়ার মেনুতে দেওয়া হয়েছে, কোথায় সেভ করবেন বেছে নিন।'
+                  : `সেভ হয়েছে (${activeImages[0].fileName})।`;
           setStatus('success', `<div>${escapeText(detail)}</div>`);
         } else {
           setStatus('error', '<div>ছবি ডাউনলোড শুরু করা যায়নি। নিচের ছবি চেপে ধরে সেভ করুন।</div>');
@@ -598,9 +636,12 @@ async function renderReportFromHash(): Promise<void> {
     try {
       const results = await downloadPagesIndividually(activeImages);
       const firstSavedPath = results.find((r) => r.status === 'saved' && r.path)?.path;
-      const detail = firstSavedPath
-        ? `সেভ হয়েছে — Documents/AmarHisab/ (${formatDigits(activeImages.length, 'bn')}টি পেজ)`
-        : `সেভ হয়েছে (${formatDigits(activeImages.length, 'bn')}টি পেজ আলাদাভাবে)।`;
+      const savedInApp = results.some((r) => r.status === 'saved' && r.location === 'app');
+      const detail = savedInApp
+        ? `অ্যাপের ভেতরে সেভ হয়েছে (সেটিংস > সেভ করা ফাইল) · ${formatDigits(activeImages.length, 'bn')}টি পেজ`
+        : firstSavedPath
+          ? `সেভ হয়েছে — ${firstSavedPath}`
+          : `সেভ হয়েছে (${formatDigits(activeImages.length, 'bn')}টি পেজ আলাদাভাবে)।`;
       setStatus('success', `<div>${escapeText(detail)}</div>`);
       sepBtn.textContent = 'সেভ হয়েছে';
       setTimeout(() => {
@@ -631,6 +672,39 @@ async function renderReportFromHash(): Promise<void> {
       setStatus('warn', '<div>শেয়ার চালু করা যায়নি। "ছবি সেভ করুন" ব্যবহার করুন।</div>');
     }
   });
+
+  // Embedded on-device PDF mode: build the PDF from rendered pages and hand it to the app
+  if (isEmbeddedPdfMode()) {
+    let renderedForPdf: RenderedReportImage[] = [];
+    try {
+      renderedForPdf = await renderReportImages({
+        pages: paginated.pages,
+        filenameBase: report.filenameBase,
+        lang: report.lang,
+        quality: 'high',
+        format: 'jpeg',
+      });
+      const pdfPages = [];
+      for (const img of renderedForPdf) {
+        pdfPages.push({
+          data: new Uint8Array(await img.blob.arrayBuffer()),
+          width: img.width,
+          height: img.height,
+        });
+      }
+      const pdfBlob = buildPdfFromJpegPages(pdfPages, { title: report.title });
+      const buffer = await pdfBlob.arrayBuffer();
+      postEmbeddedPdfMessage({ ok: true, buffer, pageCount: paginated.pageCount }, [buffer]);
+    } catch (err) {
+      postEmbeddedPdfMessage({
+        ok: false,
+        error: err instanceof Error ? err.message : 'PDF rendering failed',
+      });
+    } finally {
+      revokeRenderedImageUrls(renderedForPdf);
+    }
+    return;
+  }
 
   // Automatically start generating images as soon as the page & fonts are ready
   await generateAllPagesAutomatically();

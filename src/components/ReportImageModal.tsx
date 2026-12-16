@@ -11,6 +11,7 @@ import {
 import { getReportPageUrl, REPORT_PAGE_URL } from '../config/reportViewer';
 import { HisabData } from '../types';
 import { formatDigits } from '../utils/bengali';
+import { emitSavedFileNotice } from '../utils/deviceSavedFiles';
 import { isNativeCapacitor } from '../utils/notifications';
 import {
   buildReportLinks,
@@ -178,7 +179,13 @@ export const ReportImageModal: React.FC<ReportImageModalProps> = ({
         );
         return;
       }
-      if (res.status === 'saved') {
+      if (res.status === 'saved' && res.location === 'app') {
+        emitSavedFileNotice({
+          path: res.path || `AmarHisab/exports/${res.filename || 'report.csv'}`,
+          filename: res.filename || 'report.csv',
+          category: res.category || 'exports',
+        });
+      } else if (res.status === 'saved') {
         const savedTarget = res.path || res.filename || '';
         onNotify(isUiEn ? `CSV saved to ${savedTarget}` : `CSV সেভ হয়েছে — ${savedTarget}`);
       } else if (res.status === 'shared') {

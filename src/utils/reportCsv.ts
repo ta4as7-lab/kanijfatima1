@@ -612,6 +612,8 @@ export async function exportReportCsv(
 ): Promise<{
   ok: boolean;
   status: 'saved' | 'downloaded' | 'shared' | 'copied' | 'failed' | 'no_data';
+  location?: 'app' | 'device';
+  category?: 'backups' | 'reports' | 'exports';
   filename?: string;
   path?: string;
   error?: string;
@@ -621,12 +623,21 @@ export async function exportReportCsv(
     return { ok: false, status: 'no_data' };
   }
   const blob = new Blob([built.csv], { type: 'text/csv;charset=utf-8' });
-  const res = await deliverFileOrFallback(blob, built.filename, built.csv);
+  const res = await deliverFileOrFallback(blob, built.filename, built.csv, {
+    category: 'exports',
+  });
   if (res.status === 'failed') {
     const fallbackTitle = getReportKindTitle(kind, uiLang);
     void fallbackTitle;
     void formatBengaliDate(getTodayISO(), false, uiLang);
     return { ok: false, status: res.status, filename: built.filename, error: res.error };
   }
-  return { ok: true, status: res.status, filename: built.filename, path: res.path };
+  return {
+    ok: true,
+    status: res.status,
+    location: res.location,
+    category: res.category,
+    filename: built.filename,
+    path: res.path,
+  };
 }

@@ -514,6 +514,11 @@ export interface AppSettings {
   reminders: ReminderSettings;
   reportPageUrl: string;
   lastBackupDate?: string; // YYYY-MM-DD
+  lastExternalBackupDate?: string; // YYYY-MM-DD
+  autoDeviceBackupEnabled?: boolean;
+  autoDeviceBackupKeepCount?: 3 | 7 | 14;
+  externalBackupReminderEnabled?: boolean;
+  externalBackupReminderDismissedDate?: string; // YYYY-MM-DD
   budgetCarryForward?: boolean;
   allowPayingFromReserve?: boolean;
   debtClearReminderEnabled?: boolean;

@@ -14,6 +14,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FolderOpen,
   FolderPlus,
   Globe,
   Languages,
@@ -53,6 +54,7 @@ import {
 import { validateBackupJson } from '../storage/db';
 import {
   CASH_ACCOUNTS,
+  formatBengaliDate,
   formatDigits,
   formatTaka,
   getAccountLabel,
@@ -78,6 +80,7 @@ import {
   inspectErrandCategoryDuplicates,
 } from '../utils/errandCategories';
 import { isErrandCategoryLinkedToDaily } from '../utils/errandCategorySync';
+import { emitSavedFileNotice } from '../utils/deviceSavedFiles';
 import { copyTextToClipboard, deliverFileOrFallback, shareFile } from '../utils/exports';
 import {
   requestNotificationPermission,
@@ -160,6 +163,13 @@ interface SettingsContentProps {
   lastRepairResult?: any;
   onNotify: (msg: string) => void;
   onBackupExported?: () => void;
+  onOpenSavedFiles?: () => void;
+  onUpdateBackupSettings?: (patch: {
+    autoDeviceBackupEnabled?: boolean;
+    autoDeviceBackupKeepCount?: 3 | 7 | 14;
+    externalBackupReminderEnabled?: boolean;
+  }) => void;
+  onExternalBackupShared?: () => void;
   onClose?: () => void;
 }
 
@@ -216,6 +226,9 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
   lastRepairResult,
   onNotify,
   onBackupExported,
+  onOpenSavedFiles,
+  onUpdateBackupSettings,
+  onExternalBackupShared,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [pinInput, setPinInput] = useState('');
@@ -373,12 +386,27 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
     try {
       const { json, blob, filename } = buildBackupPayload();
       const res = await deliverFileOrFallback(blob, filename, json, {
+        category: 'backups',
         dialogTitle: isEn ? 'Share Backup' : 'ব্যাকআপ শেয়ার করুন',
         shareTitle: filename,
         shareText: isEn ? 'Amar Hisab backup file' : 'আমার হিসাব ব্যাকআপ ফাইল',
       });
-      if (res.status === 'saved') {
-        const savedPath = res.path || `Documents/AmarHisab/${filename}`;
+      if (res.status === 'saved' && res.location === 'app') {
+        const msg = isEn
+          ? 'Saved in the app (Settings > Saved files). Tap Share to keep a copy outside the app.'
+          : 'অ্যাপের ভেতরে সেভ হয়েছে (সেটিংস > সেভ করা ফাইল)। ফোনের বাইরে কপি রাখতে শেয়ার করুন।';
+        onBackupExported?.();
+        setShowCopyBackupFallback(false);
+        setBackupStatusMsg({ type: 'success', text: msg });
+        emitSavedFileNotice({
+          path: res.path || `AmarHisab/backups/${filename}`,
+          filename,
+          category: 'backups',
+          shareTitle: filename,
+          shareText: isEn ? 'Amar Hisab backup file' : 'আমার হিসাব ব্যাকআপ ফাইল',
+        });
+      } else if (res.status === 'saved') {
+        const savedPath = res.path || filename;
         const msg = isEn
           ? `Backup saved to ${savedPath}`
           : `ব্যাকআপ সেভ হয়েছে — ${savedPath}`;
@@ -391,6 +419,7 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
           ? 'Backup shared. Choose where to save it'
           : 'ব্যাকআপ শেয়ার মেনুতে দেওয়া হয়েছে, কোথায় সেভ করবেন বেছে নিন';
         onBackupExported?.();
+        onExternalBackupShared?.();
         setShowCopyBackupFallback(false);
         setBackupStatusMsg({ type: 'success', text: msg });
         onNotify(msg);
@@ -427,6 +456,7 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
     try {
       const { blob, filename } = buildBackupPayload();
       const res = await shareFile(blob, filename, {
+        category: 'backups',
         dialogTitle: isEn ? 'Share Backup' : 'ব্যাকআপ শেয়ার করুন',
         shareTitle: filename,
         shareText: isEn ? 'Amar Hisab backup file' : 'আমার হিসাব ব্যাকআপ ফাইল',
@@ -436,6 +466,7 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
           ? 'Backup shared. Choose where to save it'
           : 'ব্যাকআপ শেয়ার মেনুতে দেওয়া হয়েছে, কোথায় সেভ করবেন বেছে নিন';
         onBackupExported?.();
+        onExternalBackupShared?.();
         setShowCopyBackupFallback(false);
         setBackupStatusMsg({ type: 'success', text: msg });
         onNotify(msg);
@@ -2709,6 +2740,147 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
                     : 'ব্যাকআপ শেয়ার করুন (WhatsApp / Drive)'}
               </span>
             </button>
+
+            {onOpenSavedFiles && (
+              <button
+                type="button"
+                onClick={onOpenSavedFiles}
+                className="w-full min-h-[44px] px-3 rounded-xl border border-[#ECECF1] dark:border-[#2A2536] bg-white dark:bg-[#1C1923] flex items-center justify-between gap-2 text-xs font-semibold text-[#1F2430] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5"
+              >
+                <span className="flex items-center gap-2">
+                  <FolderOpen className="w-4 h-4 text-[#E2136E] dark:text-[#FF4D94] shrink-0" />
+                  <span>{isEn ? 'Saved on this device' : 'ডিভাইসে সেভ করা ফাইল'}</span>
+                </span>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+            )}
+
+            {/* Honest app-private storage notice & external copy status */}
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-2.5 space-y-1">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <p className="text-[11px] leading-relaxed text-amber-900 dark:text-amber-200">
+                  {isEn
+                    ? 'These files live inside the app. They are removed if you uninstall the app or clear its data. Keep a copy outside the phone with Share.'
+                    : 'এই ফাইলগুলো অ্যাপের ভেতরে থাকে। অ্যাপ আনইনস্টল বা ডেটা ক্লিয়ার করলে এগুলো মুছে যাবে। শেয়ার করে ফোনের বাইরে কপি রাখুন।'}
+                </p>
+              </div>
+              <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 pl-5">
+                {isEn ? 'Last copy outside the app: ' : 'অ্যাপের বাইরে শেষ কপি: '}
+                <span className="text-[#1F2430] dark:text-white">
+                  {data.settings.lastExternalBackupDate
+                    ? formatBengaliDate(data.settings.lastExternalBackupDate, true, lang)
+                    : isEn
+                      ? 'Never'
+                      : 'কখনো না'}
+                </span>
+              </p>
+            </div>
+
+            {/* Automatic device backup toggle + keep count */}
+            <div className="rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#1F2430] dark:text-slate-100">
+                    {isEn ? 'Automatic backup on this device' : 'ডিভাইসে অটো ব্যাকআপ'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {isEn
+                      ? 'Saves a daily safety snapshot silently when data changes.'
+                      : 'হিসাব বদলালে দিনে একবার নীরবে অটো ব্যাকআপ সেভ হয়।'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={data.settings.autoDeviceBackupEnabled !== false}
+                  onClick={() =>
+                    onUpdateBackupSettings?.({
+                      autoDeviceBackupEnabled: data.settings.autoDeviceBackupEnabled === false,
+                    })
+                  }
+                  className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                    data.settings.autoDeviceBackupEnabled !== false
+                      ? 'bg-[#E2136E]'
+                      : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                      data.settings.autoDeviceBackupEnabled !== false
+                        ? 'translate-x-5.5'
+                        : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {data.settings.autoDeviceBackupEnabled !== false && (
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#ECECF1] dark:border-[#2A2536]">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                    {isEn ? 'Keep snapshots' : 'কতগুলো রাখবে'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {([3, 7, 14] as const).map((cnt) => {
+                      const active = (data.settings.autoDeviceBackupKeepCount ?? 7) === cnt;
+                      return (
+                        <button
+                          key={cnt}
+                          type="button"
+                          onClick={() =>
+                            onUpdateBackupSettings?.({ autoDeviceBackupKeepCount: cnt })
+                          }
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                            active
+                              ? 'bg-[#E2136E] text-white'
+                              : 'bg-[#F6F6F8] dark:bg-[#272330] text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {formatDigits(cnt, lang)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#ECECF1] dark:border-[#2A2536]">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#1F2430] dark:text-slate-100">
+                    {isEn ? '14-day external backup reminder' : '১৪ দিনের বাইরের ব্যাকআপ রিমাইন্ডার'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {isEn
+                      ? 'Remind on Home if no copy has been shared outside the app.'
+                      : 'বাইরে কপি না নিলে হোম স্ক্রিনে মনে করিয়ে দেবে।'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={data.settings.externalBackupReminderEnabled !== false}
+                  onClick={() =>
+                    onUpdateBackupSettings?.({
+                      externalBackupReminderEnabled:
+                        data.settings.externalBackupReminderEnabled === false,
+                    })
+                  }
+                  className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                    data.settings.externalBackupReminderEnabled !== false
+                      ? 'bg-[#E2136E]'
+                      : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                      data.settings.externalBackupReminderEnabled !== false
+                        ? 'translate-x-5.5'
+                        : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
 
             {backupStatusMsg && (
               <div

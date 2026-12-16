@@ -17,6 +17,9 @@ import { HisabData, Language } from '../types';
 import { formatDigits } from '../utils/bengali';
 import { isNativeCapacitor } from '../utils/notifications';
 import { blobToBase64, getNativePlugins } from '../utils/nativeFiles';
+import { emitSavedFileNotice } from '../utils/deviceSavedFiles';
+import { deliverFileOrFallback } from '../utils/exports';
+import { generateReportPdfOnDevice } from '../utils/onDevicePdf';
 import {
   buildCompactReportPayload,
   buildReportDocumentFromPayload,
@@ -210,32 +213,74 @@ export const ReportPdfModal: React.FC<ReportPdfModalProps> = ({
 
     const controller = new AbortController();
     abortRef.current = controller;
-    const timeoutId = setTimeout(() => controller.abort(), 45_000);
+
+    // Server PDF: selectable text, needs the report server to be reachable.
+    const generateViaServer = async (): Promise<Blob> => {
+      // Own controller so a slow server timeout never cancels the on-device fallback.
+      const serverController = new AbortController();
+      const abortServer = () => serverController.abort();
+      controller.signal.addEventListener('abort', abortServer);
+      const timeoutId = setTimeout(abortServer, 45_000);
+      try {
+        const endpoint = isNative
+          ? `${resolveServerBaseOrigin()}/api/report-pdf`
+          : '/api/report-pdf';
+
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ payload }),
+          signal: serverController.signal,
+        });
+
+        if (!response.ok) {
+          throw new Error(`Server returned status ${response.status}`);
+        }
+
+        const contentType = response.headers.get('content-type') || '';
+        if (!contentType.toLowerCase().includes('pdf')) {
+          throw new Error('Unexpected response content type');
+        }
+
+        const serverBlob = await response.blob();
+        if (!serverBlob || serverBlob.size < 100) {
+          throw new Error('Empty PDF returned');
+        }
+        return serverBlob;
+      } finally {
+        clearTimeout(timeoutId);
+        controller.signal.removeEventListener('abort', abortServer);
+      }
+    };
+
+    // On-device PDF: no server and no internet needed.
+    const generateViaDevice = async (): Promise<Blob> => {
+      const result = await generateReportPdfOnDevice(payload, { signal: controller.signal });
+      if (!result.blob || result.blob.size < 100) {
+        throw new Error('Empty PDF returned');
+      }
+      return result.blob;
+    };
 
     try {
-      const endpoint = isNative
-        ? `${resolveServerBaseOrigin()}/api/report-pdf`
-        : '/api/report-pdf';
+      // In the installed app go straight to the on-device PDF and use the server only
+      // as a backup. On the web the server (selectable text) goes first, then on-device.
+      const strategies = isNative
+        ? [generateViaDevice, generateViaServer]
+        : [generateViaServer, generateViaDevice];
 
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ payload }),
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        throw new Error(`Server returned status ${response.status}`);
+      let blob: Blob | null = null;
+      for (const strategy of strategies) {
+        if (controller.signal.aborted) break;
+        try {
+          blob = await strategy();
+          break;
+        } catch {
+          // try the next strategy
+        }
       }
-
-      const contentType = response.headers.get('content-type') || '';
-      if (!contentType.toLowerCase().includes('pdf')) {
-        throw new Error('Unexpected response content type');
-      }
-
-      const blob = await response.blob();
-      if (!blob || blob.size < 100) {
-        throw new Error('Empty PDF returned');
+      if (!blob) {
+        throw new Error('PDF generation failed');
       }
 
       const fileName = sanitizePdfDownloadFilename(built.filenameBase);
@@ -254,11 +299,10 @@ export const ReportPdfModal: React.FC<ReportPdfModalProps> = ({
       setPhase('error');
       setErrorMessage(
         isUiEn
-          ? 'Could not generate PDF from the server. Check your internet connection and try again, or open in Chrome to save as PDF.'
-          : 'সার্ভার থেকে PDF তৈরি করা যায়নি। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন, অথবা Chrome-এ খুলে PDF সেভ করুন।'
+          ? 'Could not generate the PDF. Please try again, or open in Chrome to save as PDF.'
+          : 'PDF তৈরি করা যায়নি। আবার চেষ্টা করুন, অথবা Chrome-এ খুলে PDF সেভ করুন।'
       );
     } finally {
-      clearTimeout(timeoutId);
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
@@ -280,7 +324,13 @@ export const ReportPdfModal: React.FC<ReportPdfModalProps> = ({
         );
         return;
       }
-      if (res.status === 'saved') {
+      if (res.status === 'saved' && res.location === 'app') {
+        emitSavedFileNotice({
+          path: res.path || `AmarHisab/exports/${res.filename || 'report.csv'}`,
+          filename: res.filename || 'report.csv',
+          category: res.category || 'exports',
+        });
+      } else if (res.status === 'saved') {
         const savedTarget = res.path || res.filename || '';
         onNotify(isUiEn ? `CSV saved to ${savedTarget}` : `CSV সেভ হয়েছে — ${savedTarget}`);
       } else if (res.status === 'shared') {
@@ -376,34 +426,49 @@ export const ReportPdfModal: React.FC<ReportPdfModalProps> = ({
     }
   };
 
-  const handleNativeSaveToDocuments = async () => {
+  const handleNativeSaveToApp = async () => {
     if (!generatedPdf || nativeBusy) return;
-    const plugins = getNativePlugins();
-    if (!plugins?.Filesystem?.writeFile) {
-      handleBrowserSavePdf();
-      return;
-    }
     setNativeBusy('download');
     try {
-      const base64 = await blobToBase64(generatedPdf.blob);
-      const targetPath = `Hisab/${generatedPdf.fileName}`;
-      await plugins.Filesystem.writeFile({
-        path: targetPath,
-        data: base64,
-        directory: 'DOCUMENTS',
-        recursive: true,
-      });
-      const okMsg = isUiEn
-        ? `Saved — Documents/${targetPath}`
-        : `সেভ হয়েছে — Documents/${targetPath}`;
-      setSavedNotice(okMsg);
-      onNotify(okMsg);
-    } catch {
-      onNotify(
-        isUiEn
-          ? 'Could not write to Documents folder. Use "Share / Open" instead.'
-          : 'Documents ফোল্ডারে সেভ করা যায়নি। "শেয়ার / খুলুন" ব্যবহার করুন।'
+      const res = await deliverFileOrFallback(
+        generatedPdf.blob,
+        generatedPdf.fileName,
+        undefined,
+        {
+          category: 'reports',
+          dialogTitle: isUiEn ? 'Share or Open PDF' : 'PDF শেয়ার বা খুলুন',
+          shareTitle: generatedPdf.title,
+          shareText: `${generatedPdf.title} · ${generatedPdf.periodLabel}`,
+        }
       );
+      if (res.status === 'saved' && res.location === 'app') {
+        const noticeMsg = isUiEn
+          ? 'Saved in the app (Settings > Saved files). Tap Share to keep a copy outside the app.'
+          : 'অ্যাপের ভেতরে সেভ হয়েছে (সেটিংস > সেভ করা ফাইল)। ফোনের বাইরে কপি রাখতে শেয়ার করুন।';
+        setSavedNotice(noticeMsg);
+        emitSavedFileNotice({
+          path: res.path || `AmarHisab/reports/${generatedPdf.fileName}`,
+          filename: res.filename || generatedPdf.fileName,
+          category: 'reports',
+          shareTitle: generatedPdf.title,
+          shareText: `${generatedPdf.title} · ${generatedPdf.periodLabel}`,
+        });
+      } else if (res.status === 'shared') {
+        setSavedNotice(isUiEn ? 'Opened / Shared' : 'শেয়ার / খোলা হয়েছে');
+      } else if (res.status === 'downloaded') {
+        setSavedNotice(
+          isUiEn
+            ? `Saved (${generatedPdf.fileName})`
+            : `সেভ হয়েছে (${generatedPdf.fileName})`
+        );
+        onNotify(isUiEn ? 'PDF download started' : 'সেভ হয়েছে');
+      } else {
+        onNotify(
+          isUiEn
+            ? 'Could not save PDF directly. Try "Share / Open" instead.'
+            : 'PDF সরাসরি সেভ করা যায়নি। "শেয়ার / খুলুন" ব্যবহার করুন।'
+        );
+      }
     } finally {
       setNativeBusy(null);
     }
@@ -617,7 +682,7 @@ export const ReportPdfModal: React.FC<ReportPdfModalProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleNativeSaveToDocuments()}
+                      onClick={() => void handleNativeSaveToApp()}
                       disabled={nativeBusy !== null}
                       className="w-full min-h-[46px] px-4 rounded-[14px] wallet-btn-secondary text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50"
                     >
@@ -628,8 +693,8 @@ export const ReportPdfModal: React.FC<ReportPdfModalProps> = ({
                             ? 'Saving...'
                             : 'সেভ হচ্ছে...'
                           : isUiEn
-                            ? 'Save to Downloads / Documents'
-                            : 'ডাউনলোডে সেভ করুন'}
+                            ? 'Save on this device'
+                            : 'ডিভাইসে সেভ করুন'}
                       </span>
                     </button>
                   </div>

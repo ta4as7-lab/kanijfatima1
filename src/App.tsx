@@ -177,6 +177,17 @@ import { MyRealCostModal } from './components/MyRealCostModal';
 import { TrashModal } from './components/TrashModal';
 import { ReportKind, ReportImageModal } from './components/ReportImageModal';
 import { ReportPdfModal } from './components/ReportPdfModal';
+import { SavedFilesModal } from './components/SavedFilesModal';
+import { shareFile } from './utils/exports';
+import {
+  emitExternalBackupShared,
+  HISAB_EXTERNAL_BACKUP_SHARED_EVENT,
+  HISAB_FILE_SAVED_EVENT,
+  HISAB_OPEN_SAVED_FILES_EVENT,
+  runAutoDeviceBackupIfNeeded,
+  SavedFileToastPayload,
+  shareSavedDeviceFile,
+} from './utils/deviceSavedFiles';
 
 export default function App() {
   const [{ data: initialData, isBrandNew }] = useState(() => loadInitialDataSync());
@@ -217,12 +228,17 @@ export default function App() {
   const [supportOpen, setSupportOpen] = useState(false);
   const [myRealCostOpen, setMyRealCostOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
+  const [savedFilesOpen, setSavedFilesOpen] = useState(false);
   const [pendingTrashConflict, setPendingTrashConflict] = useState<{
     entry: TrashEntry;
     analysis: TrashRestoreAnalysis;
   } | null>(null);
 
-  const [toast, setToast] = useState<{ msg: string; onUndo?: () => void } | null>(null);
+  const [toast, setToast] = useState<{
+    msg: string;
+    onUndo?: () => void;
+    actions?: Array<{ label: string; onClick: () => void | Promise<void>; primary?: boolean }>;
+  } | null>(null);
   const [preRepairBackup, setPreRepairBackup] = useState<HisabData | null>(null);
   const [lastRepairResult, setLastRepairResult] = useState<DataRepairResult | null>(null);
   const [preCategoryMigrationBackupJson, setPreCategoryMigrationBackupJson] = useState<
@@ -266,6 +282,7 @@ export default function App() {
     supportOpen: false,
     myRealCostOpen: false,
     trashOpen: false,
+    savedFilesOpen: false,
     pendingTrashConflictOpen: false,
   });
 
@@ -283,6 +300,7 @@ export default function App() {
       supportOpen,
       myRealCostOpen,
       trashOpen,
+      savedFilesOpen,
       pendingTrashConflictOpen: Boolean(pendingTrashConflict),
     };
   }, [
@@ -294,6 +312,7 @@ export default function App() {
     supportOpen,
     myRealCostOpen,
     trashOpen,
+    savedFilesOpen,
     pendingTrashConflict,
   ]);
 
@@ -340,15 +359,105 @@ export default function App() {
     return false;
   }, [data.upcoming, data.debtTransactions, data.errands]);
 
-  const notify = useCallback((msg: string, onUndo?: () => void) => {
-    setToast({ msg, onUndo });
-  }, []);
+  const notify = useCallback(
+    (
+      msg: string,
+      opts?:
+        | (() => void)
+        | {
+            onUndo?: () => void;
+            actions?: Array<{ label: string; onClick: () => void | Promise<void>; primary?: boolean }>;
+          }
+    ) => {
+      if (typeof opts === 'function') {
+        setToast({ msg, onUndo: opts });
+      } else if (opts) {
+        setToast({ msg, onUndo: opts.onUndo, actions: opts.actions });
+      } else {
+        setToast({ msg });
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), toast.onUndo ? 6000 : 2600);
+    const t = setTimeout(
+      () => setToast(null),
+      toast.actions && toast.actions.length > 0 ? 7500 : toast.onUndo ? 6000 : 2600
+    );
     return () => clearTimeout(t);
   }, [toast]);
+
+  // Event bridge: app-private file save notices, external backup shared tracking, and open saved files
+  useEffect(() => {
+    const handleFileSaved = (e: Event) => {
+      const custom = e as CustomEvent<SavedFileToastPayload>;
+      const detail = custom.detail;
+      if (!detail) return;
+      const liveEn = dataRef.current.settings.language === 'en';
+      const msg = liveEn
+        ? 'Saved in the app (Settings > Saved files). Tap Share to keep a copy outside the app.'
+        : 'অ্যাপের ভেতরে সেভ হয়েছে (সেটিংস > সেভ করা ফাইল)। ফোনের বাইরে কপি রাখতে শেয়ার করুন।';
+
+      notify(msg, {
+        actions: [
+          {
+            label: liveEn ? 'Share a copy' : 'একটি কপি শেয়ার করুন',
+            primary: true,
+            onClick: async () => {
+              await shareSavedDeviceFile({
+                path: detail.path,
+                name: detail.filename,
+                category: detail.category,
+                shareTitle: detail.shareTitle,
+                shareText: detail.shareText,
+              });
+            },
+          },
+          {
+            label: liveEn ? 'Saved files' : 'সেভ করা ফাইল',
+            onClick: () => setSavedFilesOpen(true),
+          },
+        ],
+      });
+    };
+
+    const handleExternalBackupShared = () => {
+      updateData((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          lastExternalBackupDate: getTodayISO(),
+        },
+      }));
+    };
+
+    const handleOpenSavedFiles = () => {
+      setSavedFilesOpen(true);
+    };
+
+    window.addEventListener(HISAB_FILE_SAVED_EVENT, handleFileSaved);
+    window.addEventListener(HISAB_EXTERNAL_BACKUP_SHARED_EVENT, handleExternalBackupShared);
+    window.addEventListener(HISAB_OPEN_SAVED_FILES_EVENT, handleOpenSavedFiles);
+
+    return () => {
+      window.removeEventListener(HISAB_FILE_SAVED_EVENT, handleFileSaved);
+      window.removeEventListener(HISAB_EXTERNAL_BACKUP_SHARED_EVENT, handleExternalBackupShared);
+      window.removeEventListener(HISAB_OPEN_SAVED_FILES_EVENT, handleOpenSavedFiles);
+    };
+  }, [notify]);
+
+  // Daily automatic device safety backup snapshot (silent, non-blocking)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void runAutoDeviceBackupIfNeeded(
+        dataRef.current,
+        dataRef.current.settings.autoDeviceBackupKeepCount || 7
+      );
+    }, 1500);
+    return () => clearTimeout(t);
+  }, []);
 
   // Recover from IndexedDB if localStorage was empty
   useEffect(() => {
@@ -8564,7 +8673,8 @@ export default function App() {
     reportPdfState.open ||
     supportOpen ||
     myRealCostOpen ||
-    trashOpen;
+    trashOpen ||
+    savedFilesOpen;
 
   useEffect(() => {
     const mainEl = mainScrollRef.current;
@@ -8688,6 +8798,10 @@ export default function App() {
         setPendingTrashConflict(null);
         return true;
       }
+      if (overlays.savedFilesOpen) {
+        setSavedFilesOpen(false);
+        return true;
+      }
       if (overlays.trashOpen) {
         setTrashOpen(false);
         return true;
@@ -8764,6 +8878,7 @@ export default function App() {
         overlays.supportOpen ||
         overlays.myRealCostOpen ||
         overlays.trashOpen ||
+        overlays.savedFilesOpen ||
         overlays.pendingTrashConflictOpen;
       const handled = stepBack();
       if ((hadOverlay || hadNestedDialog) && handled && hasDialogOnBackStack()) {
@@ -8882,7 +8997,8 @@ export default function App() {
       reportPdfState.open ||
       supportOpen ||
       myRealCostOpen ||
-      trashOpen
+      trashOpen ||
+      savedFilesOpen
     ) {
       try {
         window.history.pushState({ hisabOverlay: true, hisabTab: activeTabRef.current }, '');
@@ -8899,6 +9015,7 @@ export default function App() {
     supportOpen,
     myRealCostOpen,
     trashOpen,
+    savedFilesOpen,
   ]);
 
   const exitConfirmDialog = (
@@ -9102,6 +9219,36 @@ export default function App() {
               }}
               onSnoozeDebtClearReminder={handleSnoozeDebtClearReminder}
               onDismissDebtClearReminderToday={handleDismissDebtClearReminderToday}
+              onShareExternalBackup={async () => {
+                const json = JSON.stringify(dataRef.current, null, 2);
+                const blob = new Blob([json], { type: 'application/json' });
+                const filename = `amar-hisab-backup-${getTodayISO()}.json`;
+                const res = await shareFile(blob, filename, {
+                  category: 'backups',
+                  dialogTitle: isEn ? 'Share Backup' : 'ব্যাকআপ শেয়ার করুন',
+                  shareTitle: filename,
+                  shareText: isEn ? 'Amar Hisab backup file' : 'আমার হিসাব ব্যাকআপ ফাইল',
+                });
+                if (res.status === 'shared') {
+                  updateData((prev) => ({
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      lastExternalBackupDate: getTodayISO(),
+                    },
+                  }));
+                  notify(isEn ? 'Backup shared' : 'ব্যাকআপ শেয়ার সম্পন্ন হয়েছে');
+                }
+              }}
+              onDismissExternalBackupReminder={(todayIso) => {
+                updateData((prev) => ({
+                  ...prev,
+                  settings: {
+                    ...prev.settings,
+                    externalBackupReminderDismissedDate: todayIso,
+                  },
+                }));
+              }}
               onNotify={notify}
             />
           )}
@@ -9358,6 +9505,25 @@ export default function App() {
                 notify(isEn ? 'All data cleared' : 'সব ডাটা মুছে ফেলা হয়েছে');
               }}
               onEmptyTrash={handleEmptyTrash}
+              onOpenSavedFiles={() => setSavedFilesOpen(true)}
+              onUpdateBackupSettings={(patch) => {
+                updateData((prev) => ({
+                  ...prev,
+                  settings: {
+                    ...prev.settings,
+                    ...patch,
+                  },
+                }));
+              }}
+              onExternalBackupShared={() => {
+                updateData((prev) => ({
+                  ...prev,
+                  settings: {
+                    ...prev.settings,
+                    lastExternalBackupDate: getTodayISO(),
+                  },
+                }));
+              }}
               onNotify={notify}
             />
           )}
@@ -9470,6 +9636,25 @@ export default function App() {
         onClose={() => setTrashOpen(false)}
       />
 
+      <SavedFilesModal
+        isOpen={savedFilesOpen}
+        lang={lang}
+        onClose={() => setSavedFilesOpen(false)}
+        onRestoreData={(restored) => {
+          skipErrandTwoLevelAutoRef.current = false;
+          setPreErrandTwoLevelBackupJson(null);
+          setData({
+            ...restored,
+            settings: {
+              ...restored.settings,
+              lastBackupDate: getTodayISO(),
+            },
+          });
+          setSelectedMonth(getCurrentMonthKey());
+        }}
+        onNotify={notify}
+      />
+
       {/* Persistent 5-Tab Bottom Bar outside screen content */}
       <BottomNav
         activeTab={activeTab}
@@ -9553,9 +9738,9 @@ export default function App() {
               ? '1rem'
               : 'calc(5.25rem + env(safe-area-inset-bottom, 0px))',
           }}
-          className="fixed left-1/2 -translate-x-1/2 z-[75] max-w-[calc(100vw-2rem)] px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold shadow-lg flex flex-wrap items-center justify-center gap-1.5 text-center"
+          className="fixed left-1/2 -translate-x-1/2 z-[80] max-w-[calc(100vw-1.5rem)] px-4 py-2.5 rounded-2xl bg-slate-900/95 dark:bg-slate-100/95 backdrop-blur-md text-white dark:text-slate-900 text-xs font-semibold shadow-2xl flex flex-wrap items-center justify-center gap-2 text-center border border-white/10 dark:border-slate-800/10"
         >
-          <span>{toast.msg}</span>
+          <span className="leading-snug">{toast.msg}</span>
           {toast.onUndo && (
             <>
               <span aria-hidden="true" className="opacity-60">
@@ -9568,11 +9753,32 @@ export default function App() {
                   setToast(null);
                   undoFn?.();
                 }}
-                className="text-[#FF4D94] dark:text-[#E2136E] font-bold underline"
+                className="text-[#FF4D94] dark:text-[#E2136E] font-bold underline cursor-pointer"
               >
                 {isEn ? 'Undo' : 'ফিরিয়ে আনুন'}
               </button>
             </>
+          )}
+          {toast.actions && toast.actions.length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap justify-center pt-0.5">
+              {toast.actions.map((act, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  onClick={() => {
+                    setToast(null);
+                    void act.onClick();
+                  }}
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-transform active:scale-95 cursor-pointer ${
+                    act.primary
+                      ? 'bg-[#E2136E] text-white shadow-xs'
+                      : 'bg-white/15 dark:bg-slate-900/10 text-white dark:text-slate-900 border border-white/20 dark:border-slate-900/15'
+                  }`}
+                >
+                  {act.label}
+                </button>
+              ))}
+            </div>
           )}
         </div>
       )}

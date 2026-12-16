@@ -19,6 +19,7 @@ import {
   Minus,
   Pencil,
   Plus,
+  Share2,
   Shield,
   Smartphone,
   Sparkles,
@@ -189,6 +190,8 @@ interface HomeViewProps {
   onNavigateDebtsParty?: (friendId: string, openSmartSettle: boolean) => void;
   onSnoozeDebtClearReminder?: (payload: { untilIsoDate?: string; snoozeUntilIncomeAfter?: number }) => void;
   onDismissDebtClearReminderToday?: (todayIso: string) => void;
+  onShareExternalBackup?: () => Promise<void> | void;
+  onDismissExternalBackupReminder?: (todayIso: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -632,6 +635,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onNavigateDebtsParty,
   onSnoozeDebtClearReminder,
   onDismissDebtClearReminderToday,
+  onShareExternalBackup,
+  onDismissExternalBackupReminder,
   onNotify,
 }) => {
 
@@ -844,12 +849,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
     data.debtTransactions.length > 0 ||
     data.upcoming.length > 0;
 
-  const needsBackupReminder = useMemo(() => {
+  const needsExternalBackupReminder = useMemo(() => {
     if (!hasAnyRecords) return false;
-    const last = data.settings.lastBackupDate;
-    if (!last) return true;
-    return daysBetween(last, today) >= 7;
-  }, [hasAnyRecords, data.settings.lastBackupDate, today]);
+    if (data.settings.externalBackupReminderEnabled === false) return false;
+    const dismissedAt = data.settings.externalBackupReminderDismissedDate;
+    if (dismissedAt && daysBetween(dismissedAt, today) < 7) return false;
+    const lastExternal = data.settings.lastExternalBackupDate;
+    if (!lastExternal) return true;
+    return daysBetween(lastExternal, today) >= 14;
+  }, [
+    hasAnyRecords,
+    data.settings.externalBackupReminderEnabled,
+    data.settings.externalBackupReminderDismissedDate,
+    data.settings.lastExternalBackupDate,
+    today,
+  ]);
 
   const monthRecord = data.months[selectedMonth] || {
     budget: 0,
@@ -1316,8 +1330,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     openCreditBreakdown.totalAmount > 0 ||
     receivablesTotal > 0 ||
     homeReceivableTotal > 0 ||
-    staleErrandsCount > 0 ||
-    needsBackupReminder;
+    staleErrandsCount > 0;
 
   const budgetPercentRaw =
     budgetProgress.budget > 0
@@ -2175,17 +2188,56 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   </span>
                 </button>
               )}
+            </div>
+          )}
 
-              {needsBackupReminder && (
+          {needsExternalBackupReminder && (
+            <div className="rounded-[20px] bg-white dark:bg-[#211421] border border-[rgba(226,19,110,0.16)] px-3.5 py-3 shadow-xs flex items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-[#FDF2F8] dark:bg-[#3A1429] flex items-center justify-center shrink-0 mt-0.5">
+                  <Shield className="w-4 h-4 text-[#E2136E] dark:text-[#FF5FA4]" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#1F2430] dark:text-[#F5EFF4]">
+                    {data.settings.lastExternalBackupDate
+                      ? isEn
+                        ? '14+ days since last external backup'
+                        : '১৪+ দিন ধরে বাইরে ব্যাকআপ নেওয়া হয়নি'
+                      : isEn
+                        ? 'Keep a backup copy outside your phone'
+                        : 'ফোনের বাইরে একটি ব্যাকআপ কপি রাখুন'}
+                  </p>
+                  <p className="text-[11px] text-[#7A8190] dark:text-[#A9A2B8] leading-snug mt-0.5">
+                    {isEn
+                      ? 'Share your backup to Drive or WhatsApp so uninstalling never loses your records.'
+                      : 'অ্যাপ আনইনস্টল হলেও হিসাব নিরাপদ রাখতে Drive বা WhatsApp-এ শেয়ার করুন।'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => onNavigateTab('settings')}
-                  className="min-h-[42px] px-3.5 rounded-[16px] bg-white dark:bg-[#211421] border border-[rgba(226,19,110,0.14)] text-xs font-bold text-[#1F2430] dark:text-[#F5EFF4] flex items-center gap-1.5"
+                  onClick={() => {
+                    if (onShareExternalBackup) {
+                      void onShareExternalBackup();
+                    } else {
+                      onNavigateTab('settings');
+                    }
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-[#E2136E] text-white text-[11px] font-bold flex items-center gap-1 hover:bg-[#C81061]"
                 >
-                  <Download className="w-4 h-4 text-[#2B7BE4] shrink-0" />
-                  <span>{isEn ? 'Backup Reminder' : 'ব্যাকআপ নিন'}</span>
+                  <Share2 className="w-3 h-3 shrink-0" />
+                  <span>{isEn ? 'Share' : 'শেয়ার'}</span>
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => onDismissExternalBackupReminder?.(today)}
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-[#7A8190] hover:bg-pink-50 dark:hover:bg-white/10"
+                  aria-label={isEn ? 'Dismiss' : 'বাতিল'}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
         </>

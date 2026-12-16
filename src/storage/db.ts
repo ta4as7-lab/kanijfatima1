@@ -117,6 +117,9 @@ export function createEmptyData(): HisabData {
     lowBalanceByAccount: {},
     reminders: createDefaultReminderSettings(),
     reportPageUrl: REPORT_PAGE_URL,
+    autoDeviceBackupEnabled: true,
+    autoDeviceBackupKeepCount: 7,
+    externalBackupReminderEnabled: true,
     allowPayingFromReserve: false,
     debtClearReminderEnabled: true,
     debtClearReminderBuffer: 0,
@@ -1293,6 +1296,30 @@ function normalizeLoadedData(
         typeof raw.settings?.lastBackupDate === 'string' &&
         /^\d{4}-\d{2}-\d{2}$/.test(raw.settings.lastBackupDate)
           ? raw.settings.lastBackupDate
+          : undefined,
+      lastExternalBackupDate:
+        typeof raw.settings?.lastExternalBackupDate === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(raw.settings.lastExternalBackupDate)
+          ? raw.settings.lastExternalBackupDate
+          : undefined,
+      autoDeviceBackupEnabled:
+        typeof raw.settings?.autoDeviceBackupEnabled === 'boolean'
+          ? raw.settings.autoDeviceBackupEnabled
+          : true,
+      autoDeviceBackupKeepCount:
+        raw.settings?.autoDeviceBackupKeepCount === 3 ||
+        raw.settings?.autoDeviceBackupKeepCount === 7 ||
+        raw.settings?.autoDeviceBackupKeepCount === 14
+          ? raw.settings.autoDeviceBackupKeepCount
+          : 7,
+      externalBackupReminderEnabled:
+        typeof raw.settings?.externalBackupReminderEnabled === 'boolean'
+          ? raw.settings.externalBackupReminderEnabled
+          : true,
+      externalBackupReminderDismissedDate:
+        typeof raw.settings?.externalBackupReminderDismissedDate === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(raw.settings.externalBackupReminderDismissedDate)
+          ? raw.settings.externalBackupReminderDismissedDate
           : undefined,
       budgetCarryForward: Boolean(raw.settings?.budgetCarryForward),
       allowPayingFromReserve: Boolean(raw.settings?.allowPayingFromReserve),

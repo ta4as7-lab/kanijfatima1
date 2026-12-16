@@ -1,0 +1,421 @@
+diff -ruN a/src/components/ReportPdfModal.tsx b/src/components/ReportPdfModal.tsx
+--- a/src/components/ReportPdfModal.tsx	2026-12-16 00:47:21.627191092 +0000
++++ b/src/components/ReportPdfModal.tsx	2026-12-16 03:14:11.058596650 +0000
+@@ -17,6 +17,7 @@
+ import { formatDigits } from '../utils/bengali';
+ import { isNativeCapacitor } from '../utils/notifications';
+ import { blobToBase64, getNativePlugins } from '../utils/nativeFiles';
++import { generateReportPdfOnDevice } from '../utils/onDevicePdf';
+ import {
+   buildCompactReportPayload,
+   buildReportDocumentFromPayload,
+@@ -210,32 +211,74 @@
+ 
+     const controller = new AbortController();
+     abortRef.current = controller;
+-    const timeoutId = setTimeout(() => controller.abort(), 45_000);
+ 
+-    try {
+-      const endpoint = isNative
+-        ? `${resolveServerBaseOrigin()}/api/report-pdf`
+-        : '/api/report-pdf';
+-
+-      const response = await fetch(endpoint, {
+-        method: 'POST',
+-        headers: { 'Content-Type': 'application/json' },
+-        body: JSON.stringify({ payload }),
+-        signal: controller.signal,
+-      });
+-
+-      if (!response.ok) {
+-        throw new Error(`Server returned status ${response.status}`);
++    // Server PDF: selectable text, needs the report server to be reachable.
++    const generateViaServer = async (): Promise<Blob> => {
++      // Own controller so a slow server timeout never cancels the on-device fallback.
++      const serverController = new AbortController();
++      const abortServer = () => serverController.abort();
++      controller.signal.addEventListener('abort', abortServer);
++      const timeoutId = setTimeout(abortServer, 45_000);
++      try {
++        const endpoint = isNative
++          ? `${resolveServerBaseOrigin()}/api/report-pdf`
++          : '/api/report-pdf';
++
++        const response = await fetch(endpoint, {
++          method: 'POST',
++          headers: { 'Content-Type': 'application/json' },
++          body: JSON.stringify({ payload }),
++          signal: serverController.signal,
++        });
++
++        if (!response.ok) {
++          throw new Error(`Server returned status ${response.status}`);
++        }
++
++        const contentType = response.headers.get('content-type') || '';
++        if (!contentType.toLowerCase().includes('pdf')) {
++          throw new Error('Unexpected response content type');
++        }
++
++        const serverBlob = await response.blob();
++        if (!serverBlob || serverBlob.size < 100) {
++          throw new Error('Empty PDF returned');
++        }
++        return serverBlob;
++      } finally {
++        clearTimeout(timeoutId);
++        controller.signal.removeEventListener('abort', abortServer);
+       }
++    };
+ 
+-      const contentType = response.headers.get('content-type') || '';
+-      if (!contentType.toLowerCase().includes('pdf')) {
+-        throw new Error('Unexpected response content type');
++    // On-device PDF: no server and no internet needed.
++    const generateViaDevice = async (): Promise<Blob> => {
++      const result = await generateReportPdfOnDevice(payload, { signal: controller.signal });
++      if (!result.blob || result.blob.size < 100) {
++        throw new Error('Empty PDF returned');
+       }
++      return result.blob;
++    };
+ 
+-      const blob = await response.blob();
+-      if (!blob || blob.size < 100) {
+-        throw new Error('Empty PDF returned');
++    try {
++      // In the installed app go straight to the on-device PDF and use the server only
++      // as a backup. On the web the server (selectable text) goes first, then on-device.
++      const strategies = isNative
++        ? [generateViaDevice, generateViaServer]
++        : [generateViaServer, generateViaDevice];
++
++      let blob: Blob | null = null;
++      for (const strategy of strategies) {
++        if (controller.signal.aborted) break;
++        try {
++          blob = await strategy();
++          break;
++        } catch {
++          // try the next strategy
++        }
++      }
++      if (!blob) {
++        throw new Error('PDF generation failed');
+       }
+ 
+       const fileName = sanitizePdfDownloadFilename(built.filenameBase);
+@@ -254,11 +297,10 @@
+       setPhase('error');
+       setErrorMessage(
+         isUiEn
+-          ? 'Could not generate PDF from the server. Check your internet connection and try again, or open in Chrome to save as PDF.'
+-          : 'সার্ভার থেকে PDF তৈরি করা যায়নি। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন, অথবা Chrome-এ খুলে PDF সেভ করুন।'
++          ? 'Could not generate the PDF. Please try again, or open in Chrome to save as PDF.'
++          : 'PDF তৈরি করা যায়নি। আবার চেষ্টা করুন, অথবা Chrome-এ খুলে PDF সেভ করুন।'
+       );
+     } finally {
+-      clearTimeout(timeoutId);
+       if (abortRef.current === controller) {
+         abortRef.current = null;
+       }
+diff -ruN a/src/reportMain.ts b/src/reportMain.ts
+--- a/src/reportMain.ts	2026-12-16 00:47:21.626812065 +0000
++++ b/src/reportMain.ts	2026-12-16 00:47:21.669107374 +0000
+@@ -17,8 +17,37 @@
+   waitForReportAssetsAndFonts,
+ } from './utils/reportImageExporter';
+ import { A4_PAGE_HEIGHT, A4_PAGE_WIDTH, paginateReportHtml } from './utils/reportPaginator';
++import { ON_DEVICE_PDF_MESSAGE_TYPE } from './utils/onDevicePdf';
++import { buildPdfFromJpegPages } from './utils/simplePdf';
+ import { decompressBase64UrlToPayload, extractHashDataToken } from './utils/reportPayload';
+ 
++/** True when this page is loaded inside the app's hidden iframe to build a PDF on the device. */
++function isEmbeddedPdfMode(): boolean {
++  try {
++    return (
++      new URLSearchParams(window.location.search).get('embed') === 'pdf' &&
++      window.parent !== window
++    );
++  } catch {
++    return false;
++  }
++}
++
++function postEmbeddedPdfMessage(
++  message: { ok: boolean; buffer?: ArrayBuffer; pageCount?: number; error?: string },
++  transfer: Transferable[] = []
++): void {
++  try {
++    window.parent.postMessage(
++      { type: ON_DEVICE_PDF_MESSAGE_TYPE, ...message },
++      window.location.origin,
++      transfer
++    );
++  } catch {
++    // ignore: parent may be gone
++  }
++}
++
+ let activeImages: RenderedReportImage[] = [];
+ let activeResizeCleanup: (() => void) | null = null;
+ 
+@@ -78,6 +107,9 @@
+   revokeRenderedImageUrls(activeImages);
+   activeImages = [];
+ 
++  if (isEmbeddedPdfMode()) {
++    postEmbeddedPdfMessage({ ok: false, error: 'Report data could not be loaded' });
++  }
+   document.documentElement.lang = 'bn';
+   document.title = 'Amar Hisab — Report Not Found';
+   root.innerHTML = `
+@@ -632,6 +664,39 @@
+     }
+   });
+ 
++  // Embedded on-device PDF mode: build the PDF from rendered pages and hand it to the app
++  if (isEmbeddedPdfMode()) {
++    let renderedForPdf: RenderedReportImage[] = [];
++    try {
++      renderedForPdf = await renderReportImages({
++        pages: paginated.pages,
++        filenameBase: report.filenameBase,
++        lang: report.lang,
++        quality: 'high',
++        format: 'jpeg',
++      });
++      const pdfPages = [];
++      for (const img of renderedForPdf) {
++        pdfPages.push({
++          data: new Uint8Array(await img.blob.arrayBuffer()),
++          width: img.width,
++          height: img.height,
++        });
++      }
++      const pdfBlob = buildPdfFromJpegPages(pdfPages, { title: report.title });
++      const buffer = await pdfBlob.arrayBuffer();
++      postEmbeddedPdfMessage({ ok: true, buffer, pageCount: paginated.pageCount }, [buffer]);
++    } catch (err) {
++      postEmbeddedPdfMessage({
++        ok: false,
++        error: err instanceof Error ? err.message : 'PDF rendering failed',
++      });
++    } finally {
++      revokeRenderedImageUrls(renderedForPdf);
++    }
++    return;
++  }
++
+   // Automatically start generating images as soon as the page & fonts are ready
+   await generateAllPagesAutomatically();
+ }
+diff -ruN a/src/utils/onDevicePdf.ts b/src/utils/onDevicePdf.ts
+--- a/src/utils/onDevicePdf.ts	1970-01-01 00:00:00.000000000 +0000
++++ b/src/utils/onDevicePdf.ts	2026-12-16 00:47:21.632735144 +0000
+@@ -0,0 +1,94 @@
++import { compressPayloadToBase64Url, CompactReportPayload } from './reportPayload';
++
++export const ON_DEVICE_PDF_MESSAGE_TYPE = 'hisab-report-pdf';
++
++export interface OnDevicePdfResult {
++  blob: Blob;
++  pageCount: number;
++}
++
++interface OnDevicePdfMessage {
++  type: typeof ON_DEVICE_PDF_MESSAGE_TYPE;
++  ok: boolean;
++  buffer?: ArrayBuffer;
++  pageCount?: number;
++  error?: string;
++}
++
++/**
++ * Builds a report PDF entirely on the device, with no server or internet.
++ * A hidden same-origin iframe loads the bundled report viewer (report.html) in
++ * "embed=pdf" mode; it paginates the report into A4 pages, renders them to
++ * images with the bundled Bengali fonts and posts the finished PDF back.
++ */
++export async function generateReportPdfOnDevice(
++  payload: CompactReportPayload,
++  options: { timeoutMs?: number; signal?: AbortSignal } = {}
++): Promise<OnDevicePdfResult> {
++  if (typeof window === 'undefined' || typeof document === 'undefined') {
++    throw new Error('On-device PDF needs a browser environment');
++  }
++
++  const token = await compressPayloadToBase64Url(payload);
++  const pageUrl = new URL('./report.html', window.location.href);
++  pageUrl.search = 'embed=pdf';
++  pageUrl.hash = `d=${token}`;
++
++  const timeoutMs = options.timeoutMs ?? 120_000;
++
++  return new Promise<OnDevicePdfResult>((resolve, reject) => {
++    const iframe = document.createElement('iframe');
++    iframe.setAttribute('aria-hidden', 'true');
++    iframe.tabIndex = -1;
++    iframe.style.cssText =
++      'position:fixed;left:-10000px;top:0;width:820px;height:1200px;border:0;opacity:0;pointer-events:none;';
++
++    let settled = false;
++    let timer: ReturnType<typeof setTimeout> | null = null;
++
++    const cleanup = () => {
++      window.removeEventListener('message', onMessage);
++      options.signal?.removeEventListener('abort', onAbort);
++      if (timer) clearTimeout(timer);
++      iframe.remove();
++    };
++
++    const finish = (action: () => void) => {
++      if (settled) return;
++      settled = true;
++      cleanup();
++      action();
++    };
++
++    const onMessage = (event: MessageEvent) => {
++      if (event.source !== iframe.contentWindow) return;
++      if (event.origin !== window.location.origin) return;
++      const data = event.data as OnDevicePdfMessage | undefined;
++      if (!data || data.type !== ON_DEVICE_PDF_MESSAGE_TYPE) return;
++
++      if (data.ok && data.buffer) {
++        const blob = new Blob([data.buffer], { type: 'application/pdf' });
++        finish(() => resolve({ blob, pageCount: data.pageCount ?? 0 }));
++      } else {
++        finish(() => reject(new Error(data.error || 'On-device PDF failed')));
++      }
++    };
++
++    const onAbort = () => finish(() => reject(new Error('PDF generation cancelled')));
++
++    window.addEventListener('message', onMessage);
++    options.signal?.addEventListener('abort', onAbort);
++    timer = setTimeout(
++      () => finish(() => reject(new Error('On-device PDF timed out'))),
++      timeoutMs
++    );
++
++    if (options.signal?.aborted) {
++      onAbort();
++      return;
++    }
++
++    iframe.src = pageUrl.href;
++    document.body.appendChild(iframe);
++  });
++}
+diff -ruN a/src/utils/simplePdf.ts b/src/utils/simplePdf.ts
+--- a/src/utils/simplePdf.ts	1970-01-01 00:00:00.000000000 +0000
++++ b/src/utils/simplePdf.ts	2026-12-16 00:47:21.631905233 +0000
+@@ -0,0 +1,107 @@
++/**
++ * Minimal dependency-free PDF writer: one JPEG image per A4 page.
++ * Used for on-device report PDFs (no server, works offline). Text inside is not
++ * selectable because pages are rendered images, but Bengali glyphs are exact.
++ */
++export interface PdfJpegPage {
++  /** Raw JPEG bytes (baseline RGB JPEG, as produced by canvas / html-to-image). */
++  data: Uint8Array;
++  /** Image size in pixels. */
++  width: number;
++  height: number;
++}
++
++const A4_WIDTH_PT = 595.28;
++const A4_HEIGHT_PT = 841.89;
++
++function toPdfNumber(n: number): string {
++  return (Math.round(n * 100) / 100).toString();
++}
++
++/** Encodes a title as a PDF text string (UTF-16BE hex) so Bengali titles are safe. */
++function toPdfTextString(text: string): string {
++  let hex = 'FEFF';
++  for (let i = 0; i < text.length; i++) {
++    hex += text.charCodeAt(i).toString(16).padStart(4, '0').toUpperCase();
++  }
++  return `<${hex}>`;
++}
++
++export function buildPdfFromJpegPages(
++  pages: PdfJpegPage[],
++  options: { title?: string } = {}
++): Blob {
++  if (pages.length === 0) {
++    throw new Error('No pages to write into the PDF');
++  }
++
++  const encoder = new TextEncoder();
++  const chunks: Uint8Array[] = [];
++  const offsets: number[] = [];
++  let position = 0;
++
++  const push = (chunk: Uint8Array | string) => {
++    const bytes = typeof chunk === 'string' ? encoder.encode(chunk) : chunk;
++    chunks.push(bytes);
++    position += bytes.length;
++  };
++
++  const beginObject = (id: number) => {
++    offsets[id] = position;
++    push(`${id} 0 obj\n`);
++  };
++
++  // Object ids: 1 catalog, 2 page tree, 3 info, then (page, content, image) per page.
++  const pageObjectId = (i: number) => 4 + i * 3;
++  const contentObjectId = (i: number) => 5 + i * 3;
++  const imageObjectId = (i: number) => 6 + i * 3;
++  const totalObjects = 3 + pages.length * 3;
++
++  push('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
++
++  beginObject(1);
++  push('<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
++
++  beginObject(2);
++  const kids = pages.map((_, i) => `${pageObjectId(i)} 0 R`).join(' ');
++  push(`<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>\nendobj\n`);
++
++  beginObject(3);
++  const titleEntry = options.title ? ` /Title ${toPdfTextString(options.title)}` : '';
++  push(`<< /Producer (Amar Hisab)${titleEntry} >>\nendobj\n`);
++
++  pages.forEach((page, i) => {
++    const w = toPdfNumber(A4_WIDTH_PT);
++    const h = toPdfNumber(A4_HEIGHT_PT);
++
++    beginObject(pageObjectId(i));
++    push(
++      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] ` +
++        `/Resources << /XObject << /Im0 ${imageObjectId(i)} 0 R >> /ProcSet [/PDF /ImageC] >> ` +
++        `/Contents ${contentObjectId(i)} 0 R >>\nendobj\n`
++    );
++
++    const content = `q ${w} 0 0 ${h} 0 0 cm /Im0 Do Q`;
++    beginObject(contentObjectId(i));
++    push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`);
++
++    beginObject(imageObjectId(i));
++    push(
++      `<< /Type /XObject /Subtype /Image /Width ${page.width} /Height ${page.height} ` +
++        `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${page.data.length} >>\nstream\n`
++    );
++    push(page.data);
++    push('\nendstream\nendobj\n');
++  });
++
++  const xrefOffset = position;
++  push(`xref\n0 ${totalObjects + 1}\n0000000000 65535 f \n`);
++  for (let id = 1; id <= totalObjects; id++) {
++    push(`${String(offsets[id]).padStart(10, '0')} 00000 n \n`);
++  }
++  push(
++    `trailer\n<< /Size ${totalObjects + 1} /Root 1 0 R /Info 3 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`
++  );
++
++  return new Blob(chunks as BlobPart[], { type: 'application/pdf' });
++}

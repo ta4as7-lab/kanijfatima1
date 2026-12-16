@@ -71,21 +71,48 @@ export function matchesExpenseCategoryFilter(
 }
 
 export type FileExportStatus = 'saved' | 'shared' | 'downloaded' | 'copied' | 'failed';
+export type SavedDeviceFileCategory = 'backups' | 'reports' | 'exports';
 
 export interface FileExportResult {
   status: FileExportStatus;
   path?: string;
+  location?: 'app' | 'device';
+  category?: SavedDeviceFileCategory;
+  filename?: string;
   error?: string;
 }
 
 export interface DownloadFileOptions {
   mode?: 'auto' | 'share';
+  category?: SavedDeviceFileCategory;
   dialogTitle?: string;
   shareTitle?: string;
   shareText?: string;
 }
 
-function isUtf8TextFile(blob: Blob, filename: string): boolean {
+export function inferSavedFileCategory(
+  filename: string,
+  explicitCategory?: SavedDeviceFileCategory
+): SavedDeviceFileCategory {
+  if (explicitCategory) return explicitCategory;
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.json') || lower.includes('backup')) {
+    return 'backups';
+  }
+  if (
+    lower.endsWith('.pdf') ||
+    lower.endsWith('.png') ||
+    lower.endsWith('.jpg') ||
+    lower.endsWith('.jpeg') ||
+    lower.endsWith('.webp') ||
+    lower.endsWith('.zip')
+  ) {
+    return 'reports';
+  }
+  return 'exports';
+}
+
+export function isUtf8TextFile(blob: Blob, filename: string): boolean {
   const mime = (blob.type || '').toLowerCase();
   if (
     mime.startsWith('text/') ||
@@ -113,6 +140,40 @@ async function prepareNativeWritePayload(
   return { data: await blobToBase64(blob) };
 }
 
+export async function shareCachedNativeFile(
+  filename: string,
+  opts?: { shareTitle?: string; shareText?: string; dialogTitle?: string }
+): Promise<FileExportResult> {
+  const plugins = getNativePlugins();
+  if (!plugins?.Filesystem?.getUri || !plugins?.Share?.share) {
+    return {
+      status: 'failed',
+      error: 'Native Share or Filesystem plugin is unavailable',
+    };
+  }
+  try {
+    const uriRes = await plugins.Filesystem.getUri({
+      path: filename,
+      directory: 'CACHE',
+    });
+    if (!uriRes?.uri) {
+      return { status: 'failed', error: 'Could not resolve cached file URI' };
+    }
+    await plugins.Share.share({
+      title: opts?.shareTitle || filename,
+      ...(opts?.shareText ? { text: opts.shareText } : {}),
+      url: uriRes.uri,
+      dialogTitle: opts?.dialogTitle || filename,
+    });
+    return { status: 'shared', filename };
+  } catch (err) {
+    return {
+      status: 'failed',
+      error: err instanceof Error ? err.message : 'Share failed',
+    };
+  }
+}
+
 async function shareViaNativeCache(
   blob: Blob,
   filename: string,
@@ -135,20 +196,7 @@ async function shareViaNativeCache(
       ...(payload.encoding ? { encoding: payload.encoding } : {}),
       recursive: true,
     });
-    const uriRes = await plugins.Filesystem.getUri({
-      path: filename,
-      directory: 'CACHE',
-    });
-    if (!uriRes?.uri) {
-      return { status: 'failed', error: 'Could not resolve cached file URI' };
-    }
-    await plugins.Share.share({
-      title: opts?.shareTitle || filename,
-      ...(opts?.shareText ? { text: opts.shareText } : {}),
-      url: uriRes.uri,
-      dialogTitle: opts?.dialogTitle || filename,
-    });
-    return { status: 'shared' };
+    return await shareCachedNativeFile(filename, opts);
   } catch (err) {
     return {
       status: 'failed',
@@ -167,33 +215,35 @@ export async function downloadFile(
     return { status: 'failed', error: 'Empty file' };
   }
 
-  // 1. Native Capacitor (Android APK): write directly to Documents/AmarHisab/<filename>,
-  // verify write/stat, and fall back to CACHE + native Share sheet if blocked.
+  // 1. Native Capacitor (Android APK): write to app-private DATA/AmarHisab/<category>/<filename>
+  // (no storage permission needed), verify with stat, and optionally try a silent best-effort extra copy to Documents.
   if (isNativeFileEnvironment()) {
+    const category = inferSavedFileCategory(filename, opts?.category);
     if (opts?.mode === 'share') {
-      return shareViaNativeCache(blob, filename, fallbackText, opts);
+      const shareRes = await shareViaNativeCache(blob, filename, fallbackText, opts);
+      return { ...shareRes, category, filename };
     }
 
     const plugins = getNativePlugins();
     let writeError: string | undefined;
     if (plugins?.Filesystem?.writeFile) {
       try {
-        const relativePath = `AmarHisab/${filename}`;
+        const relativePath = `AmarHisab/${category}/${filename}`;
         const payload = await prepareNativeWritePayload(blob, filename, fallbackText);
         const writeRes = await plugins.Filesystem.writeFile({
           path: relativePath,
           data: payload.data,
-          directory: 'DOCUMENTS',
+          directory: 'DATA',
           ...(payload.encoding ? { encoding: payload.encoding } : {}),
           recursive: true,
         });
 
-        let verified = Boolean(writeRes?.uri);
-        if (!verified && plugins.Filesystem.stat) {
+        let verified = false;
+        if (plugins.Filesystem.stat) {
           try {
             const statRes = await plugins.Filesystem.stat({
               path: relativePath,
-              directory: 'DOCUMENTS',
+              directory: 'DATA',
             });
             verified = Boolean(
               statRes?.uri || (typeof statRes?.size === 'number' && statRes.size > 0)
@@ -201,14 +251,34 @@ export async function downloadFile(
           } catch {
             verified = false;
           }
+        } else {
+          verified = Boolean(writeRes?.uri);
         }
 
         if (verified) {
-          return { status: 'saved', path: `Documents/${relativePath}` };
+          // Optional silent best-effort extra copy to Documents (never primary, never errors)
+          try {
+            await plugins.Filesystem.writeFile({
+              path: `AmarHisab/${filename}`,
+              data: payload.data,
+              directory: 'DOCUMENTS',
+              ...(payload.encoding ? { encoding: payload.encoding } : {}),
+              recursive: true,
+            });
+          } catch {
+            // Silent best-effort only
+          }
+          return {
+            status: 'saved',
+            path: relativePath,
+            location: 'app',
+            category,
+            filename,
+          };
         }
         writeError = 'Write succeeded without a verifiable file path';
       } catch (err) {
-        writeError = err instanceof Error ? err.message : 'Could not write to Documents';
+        writeError = err instanceof Error ? err.message : 'Could not write to app storage';
       }
     } else {
       writeError = 'Native Filesystem plugin is unavailable';
@@ -216,7 +286,7 @@ export async function downloadFile(
 
     const shareRes = await shareViaNativeCache(blob, filename, fallbackText, opts);
     if (shareRes.status === 'shared') {
-      return shareRes;
+      return { ...shareRes, category, filename };
     }
     return {
       status: 'failed',
@@ -564,5 +634,7 @@ export async function exportMonthSummaryImage(
     ? `Amar Hisab (${formatBengaliMonthYear(monthKey, lang)})\nIncome: ${formatTaka(summary.totalIncome, { lang })}\nExpense: ${formatTaka(summary.totalExpense, { lang })}\nSavings: ${formatTaka(summary.netSavings, { lang })}\nNo-Spend Days: ${summary.noSpendDaysCount}${discountLine}`
     : `আমার হিসাব (${formatBengaliMonthYear(monthKey, lang)})\nমোট আয়: ${formatTaka(summary.totalIncome, { lang })}\nমোট খরচ: ${formatTaka(summary.totalExpense, { lang })}\nসঞ্চয়: ${formatTaka(summary.netSavings, { lang })}\nখরচ ছাড়া দিন: ${formatDigits(summary.noSpendDaysCount, lang)}${discountLine}`;
 
-  return downloadFile(blob, `amar-hisab-summary-${monthKey}.png`, summaryText);
+  return downloadFile(blob, `amar-hisab-summary-${monthKey}.png`, summaryText, {
+    category: 'reports',
+  });
 }

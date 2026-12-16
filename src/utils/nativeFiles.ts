@@ -1,3 +1,12 @@
+export interface NativeFilesystemEntry {
+  name: string;
+  type?: string;
+  size?: number;
+  mtime?: number | string;
+  ctime?: number | string;
+  uri?: string;
+}
+
 export interface NativeCapPlugins {
   Filesystem?: {
     writeFile?: (opts: {
@@ -7,10 +16,34 @@ export interface NativeCapPlugins {
       encoding?: string;
       recursive?: boolean;
     }) => Promise<{ uri?: string }>;
+    readFile?: (opts: {
+      path: string;
+      directory: string;
+      encoding?: string;
+    }) => Promise<{ data: string | Blob }>;
+    readdir?: (opts: {
+      path: string;
+      directory: string;
+    }) => Promise<{ files: Array<string | NativeFilesystemEntry> }>;
+    deleteFile?: (opts: {
+      path: string;
+      directory: string;
+    }) => Promise<void>;
+    mkdir?: (opts: {
+      path: string;
+      directory: string;
+      recursive?: boolean;
+    }) => Promise<void>;
     stat?: (opts: {
       path: string;
       directory: string;
-    }) => Promise<{ uri?: string; size?: number; type?: string }>;
+    }) => Promise<{
+      uri?: string;
+      size?: number;
+      type?: string;
+      mtime?: number | string;
+      ctime?: number | string;
+    }>;
     getUri?: (opts: { path: string; directory: string }) => Promise<{ uri: string }>;
   };
   Share?: {

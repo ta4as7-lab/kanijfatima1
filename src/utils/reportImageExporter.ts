@@ -515,7 +515,7 @@ export async function saveRenderedBlob(
   blob: Blob,
   fileName: string
 ): Promise<FileExportResult> {
-  return deliverFileOrFallback(blob, fileName);
+  return deliverFileOrFallback(blob, fileName, undefined, { category: 'reports' });
 }
 
 export async function downloadAllPagesZip(
@@ -535,7 +535,9 @@ export async function downloadAllPagesZip(
     throw new Error('Generated ZIP file was empty');
   }
   const zipName = `${normalizeHisabFilePrefix(filenameBase)}.zip`;
-  const result = await deliverFileOrFallback(zipBlob, zipName);
+  const result = await deliverFileOrFallback(zipBlob, zipName, undefined, {
+    category: 'reports',
+  });
   if (result.status === 'failed') {
     throw new Error(result.error || 'ZIP export failed');
   }
@@ -547,7 +549,9 @@ export async function downloadPagesIndividually(
 ): Promise<FileExportResult[]> {
   const results: FileExportResult[] = [];
   for (let i = 0; i < images.length; i++) {
-    const res = await deliverFileOrFallback(images[i].blob, images[i].fileName);
+    const res = await deliverFileOrFallback(images[i].blob, images[i].fileName, undefined, {
+      category: 'reports',
+    });
     if (res.status === 'failed') {
       throw new Error(res.error || 'Image export failed');
     }

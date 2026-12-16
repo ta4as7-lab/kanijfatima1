@@ -11,6 +11,7 @@ import {
   getAccountLabel,
 } from '../utils/bengali';
 import { getParentCategoryLabel, getSubCategoryLabel } from '../utils/categories';
+import { emitSavedFileNotice } from '../utils/deviceSavedFiles';
 import { exportMonthSummaryImage } from '../utils/exports';
 import { computeMonthBalances } from '../utils/balanceCarryForward';
 import { useDialogBackAndCooldown } from '../utils/dialogBackStack';
@@ -58,7 +59,16 @@ export const MonthEndSummaryModal: React.FC<MonthEndSummaryModalProps> = ({
     setSharing(true);
     try {
       const res = await exportMonthSummaryImage(data, monthKey);
-      if (res.status === 'saved') {
+      if (res.status === 'saved' && res.location === 'app') {
+        emitSavedFileNotice({
+          path: res.path || `AmarHisab/reports/amar-hisab-summary-${monthKey}.png`,
+          filename: res.filename || `amar-hisab-summary-${monthKey}.png`,
+          category: 'reports',
+          shareTitle: isEn
+            ? `Amar Hisab Summary (${monthKey})`
+            : `আমার হিসাব সারসংক্ষেপ (${monthKey})`,
+        });
+      } else if (res.status === 'saved') {
         const savedTarget = res.path || '';
         onNotify(
           isEn ? `Summary saved to ${savedTarget}` : `সারসংক্ষেপ সেভ হয়েছে — ${savedTarget}`
