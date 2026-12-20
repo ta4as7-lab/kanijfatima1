@@ -26,7 +26,7 @@ import { formatDigits, formatTaka } from '../utils/bengali';
 import { ResolvedBazarCatalog } from '../utils/bazarCatalog';
 import { toBazarPayload } from '../utils/bazarSmartAdd';
 import { learnMapping } from '../utils/smartAdd';
-import { getAiKey, hasAnyAiKey, setAiKey } from '../utils/aiClient';
+import { getAiKey, getLastAiModel, hasAnyAiKey, setAiKey } from '../utils/aiClient';
 import { normalizeSmartText } from '../utils/smartEntry';
 import {
   UniversalIntent,
@@ -177,6 +177,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
   const [saving, setSaving] = useState(false);
   const [items, setItems] = useState<UniversalSmartItem[] | null>(null);
   const [usedAi, setUsedAi] = useState(false);
+  const [usedModel, setUsedModel] = useState('');
   const [aiError, setAiError] = useState(false);
   const [aiErrorMessage, setAiErrorMessage] = useState('');
   const [aiImproving, setAiImproving] = useState(false);
@@ -244,6 +245,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
     setAiError(false);
     setAiErrorMessage('');
     setUsedAi(false);
+    setUsedModel('');
 
     const ctx = {
       customCategories,
@@ -314,7 +316,10 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
           }
           return next;
         });
-        if (updatedAny) setUsedAi(true);
+        if (updatedAny) {
+          setUsedAi(true);
+          setUsedModel(getLastAiModel());
+        }
       } else if (res.aiError) {
         setAiError(true);
         setAiErrorMessage(res.aiErrorMessage || '');
@@ -692,7 +697,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
             <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center flex-wrap gap-x-2 gap-y-0.5">
               <span>{isEn ? 'Check & save' : 'দেখে নিয়ে সেভ করুন'}</span>
               <span className="font-normal text-slate-400">
-                {usedAi ? 'AI' : isEn ? 'Offline' : 'অফলাইন'}
+                {usedAi ? (usedModel ? `AI · ${usedModel}` : 'AI') : isEn ? 'Offline' : 'অফলাইন'}
               </span>
               {aiImproving && (
                 <span className="inline-flex items-center gap-1 font-normal text-[11px] text-[#E2136E] dark:text-[#FF4D94]">

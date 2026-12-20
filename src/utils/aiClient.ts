@@ -26,7 +26,28 @@ export function hasAnyAiKey(): boolean {
   return Boolean(getAiKey('gemini') || getAiKey('groq'));
 }
 
-const GEMINI_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.5-flash'];
+const MODEL_STORAGE = 'hisab_smart_add_gemini_model';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5';
+
+export function getGeminiModel(): string {
+  try {
+    const saved = (localStorage.getItem(MODEL_STORAGE) || '').trim();
+    return saved.replace(/^models\//i, '') || DEFAULT_GEMINI_MODEL;
+  } catch {
+    return DEFAULT_GEMINI_MODEL;
+  }
+}
+
+export function setGeminiModel(model: string): void {
+  try {
+    const clean = model.trim().replace(/^models\//i, '');
+    if (clean) localStorage.setItem(MODEL_STORAGE, clean);
+    else localStorage.removeItem(MODEL_STORAGE);
+  } catch {
+    /* ignore */
+  }
+}
+
 const GROQ_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
 const TIMEOUT_MS = 30000;
 const MAX_OUTPUT_TOKENS = 400;
@@ -200,43 +221,153 @@ async function postJson(
   throw lastErr;
 }
 
-async function callGemini(prompt: string, schema: object, key: string): Promise<string> {
-  let lastErr: Error = new Error('Gemini failed');
-  for (const model of GEMINI_MODELS) {
-    try {
-      const generationConfig: Record<string, unknown> = {
-        temperature: 0.1,
-        maxOutputTokens: MAX_OUTPUT_TOKENS,
-        responseMimeType: 'application/json',
-        responseSchema: schema,
-      };
-      if (model.startsWith('gemini-2.5')) {
-        generationConfig.thinkingConfig = { thinkingBudget: 0 };
-      }
-      const { json } = await postJson(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-        { 'x-goog-api-key': key },
-        {
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig,
-        }
-      );
-      const text: string =
-        json?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || '').join('') || '';
-      if (!text) throw new Error('Empty response from Gemini');
-      return text;
-    } catch (e) {
-      lastErr = e as Error;
-      const st = (e as { status?: number }).status;
-      const kind = (e as { kind?: string }).kind;
-      if (st === 400 || st === 401 || st === 403) break; // key problem: do not try other models
-      if (kind === 'timeout' || kind === 'network') break; // already retried once; other models will not help
-    }
-  }
-  throw lastErr;
+function parseGeminiVersion(id: string): [number, number] {
+  const m = /gemini-(\d+)(?:\.(\d+))?/i.exec(id);
+  if (!m) return [0, 0];
+  return [Number(m[1]) || 0, Number(m[2]) || 0];
 }
 
-async function callGroq(prompt: string, schema: object, key: string): Promise<string> {
+function pickNewestGeminiModel(models: Array<{ name?: string; supportedGenerationMethods?: string[] }>): string | null {
+  const usable = models
+    .filter(
+      (m) =>
+        typeof m?.name === 'string' &&
+        Array.isArray(m.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes('generateContent')
+    )
+    .map((m) => String(m.name).replace(/^models\//i, '').trim())
+    .filter((id) => Boolean(id) && !/embedding|imagen|veo|tts|audio|live|aqa|robotics|computer-use|image-generation/i.test(id));
+
+  if (!usable.length) return null;
+  const flashPool = usable.filter((id) => /flash/i.test(id));
+  const pool = flashPool.length ? flashPool : usable;
+
+  const sorted = [...pool].sort((a, b) => {
+    const [aMaj, aMin] = parseGeminiVersion(a);
+    const [bMaj, bMin] = parseGeminiVersion(b);
+    if (aMaj !== bMaj) return bMaj - aMaj;
+    if (aMin !== bMin) return bMin - aMin;
+    const aUnstable = /-(exp|preview)/i.test(a) ? 1 : 0;
+    const bUnstable = /-(exp|preview)/i.test(b) ? 1 : 0;
+    if (aUnstable !== bUnstable) return aUnstable - bUnstable;
+    const aExact = /-\d{3}$/.test(a) ? 1 : 0;
+    const bExact = /-\d{3}$/.test(b) ? 1 : 0;
+    if (aExact !== bExact) return aExact - bExact;
+    return a.length - b.length;
+  });
+
+  return sorted[0] || null;
+}
+
+async function discoverLatestGeminiModel(key: string, excludeId?: string): Promise<string | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      method: 'GET',
+      headers: { 'x-goog-api-key': key },
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    const all = Array.isArray(data?.models) ? data.models : [];
+    const filtered = excludeId
+      ? all.filter((m) => String(m?.name || '').replace(/^models\//i, '').trim() !== excludeId)
+      : all;
+    return pickNewestGeminiModel(filtered);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callGeminiModelOnce(
+  model: string,
+  prompt: string,
+  schema: object,
+  key: string,
+  includeThinking: boolean
+): Promise<string> {
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.1,
+    maxOutputTokens: MAX_OUTPUT_TOKENS,
+    responseMimeType: 'application/json',
+    responseSchema: schema,
+  };
+  if (includeThinking && /^gemini-(?:2\.5|3)/i.test(model)) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+  const { json } = await postJson(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    { 'x-goog-api-key': key },
+    {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig,
+    }
+  );
+  const text: string =
+    json?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || '').join('') || '';
+  if (!text) throw new Error(`Empty response from Gemini (${model})`);
+  return text;
+}
+
+async function callGeminiWithOptionalThinking(
+  model: string,
+  prompt: string,
+  schema: object,
+  key: string
+): Promise<string> {
+  const wantsThinkingOff = /^gemini-(?:2\.5|3)/i.test(model);
+  try {
+    return await callGeminiModelOnce(model, prompt, schema, key, wantsThinkingOff);
+  } catch (err: unknown) {
+    const st = (err as { status?: number })?.status;
+    const msg = err instanceof Error ? err.message : '';
+    const isKeyErr = /api[\s_-]?key|invalid[\s_-]?key|unauthorized/i.test(msg);
+    if (wantsThinkingOff && st === 400 && !isKeyErr) {
+      // Retry once without optional thinkingConfig field
+      return await callGeminiModelOnce(model, prompt, schema, key, false);
+    }
+    throw err;
+  }
+}
+
+async function callGemini(
+  prompt: string,
+  schema: object,
+  key: string
+): Promise<{ text: string; model: string; autoSwitchedFrom?: string }> {
+  const configuredModel = getGeminiModel();
+  try {
+    const text = await callGeminiWithOptionalThinking(configuredModel, prompt, schema, key);
+    return { text, model: configuredModel };
+  } catch (e) {
+    const st = (e as { status?: number }).status;
+    const msg = e instanceof Error ? e.message : '';
+    const isModelMissing =
+      st === 404 || /no longer available|model not found/i.test(msg);
+    if (!isModelMissing) {
+      throw e;
+    }
+    // Automatic recovery: list available models, save newest flash/generateContent model, retry once
+    const discovered = await discoverLatestGeminiModel(key, configuredModel);
+    if (!discovered) {
+      throw e;
+    }
+    setGeminiModel(discovered);
+    const text = await callGeminiWithOptionalThinking(discovered, prompt, schema, key);
+    return { text, model: discovered, autoSwitchedFrom: configuredModel };
+  }
+}
+
+async function callGroq(
+  prompt: string,
+  schema: object,
+  key: string
+): Promise<{ text: string; model: string }> {
   let lastErr: Error = new Error('Groq failed');
   const content = `${prompt}
 Return ONLY valid JSON matching schema (uppercase types): ${JSON.stringify(schema)}`;
@@ -255,7 +386,7 @@ Return ONLY valid JSON matching schema (uppercase types): ${JSON.stringify(schem
       );
       const text: string = json?.choices?.[0]?.message?.content || '';
       if (!text) throw new Error('Empty response from Groq');
-      return text;
+      return { text, model };
     } catch (e) {
       lastErr = e as Error;
       const st = (e as { status?: number }).status;
@@ -267,15 +398,27 @@ Return ONLY valid JSON matching schema (uppercase types): ${JSON.stringify(schem
   throw lastErr;
 }
 
+let lastUsedAiModel = '';
+
+export function getLastAiModel(): string {
+  return lastUsedAiModel;
+}
+
 /**
  * Calls every provider that has a saved key, one after another, until one works.
- * Returns the raw JSON text. Throws one clear combined error when all fail.
+ * Returns the raw JSON text and the model that responded.
  * The key is never included in any message.
  */
 export async function callAiJson(
   prompt: string,
   schema: object
-): Promise<{ text: string; provider: AiProvider; elapsedMs: number }> {
+): Promise<{
+  text: string;
+  provider: AiProvider;
+  model: string;
+  autoSwitchedFrom?: string;
+  elapsedMs: number;
+}> {
   const order: AiProvider[] = [];
   if (getAiKey('gemini')) order.push('gemini');
   if (getAiKey('groq')) order.push('groq');
@@ -284,13 +427,23 @@ export async function callAiJson(
   for (const p of order) {
     const startedAt = Date.now();
     try {
-      const text =
-        p === 'gemini'
-          ? await callGemini(prompt, schema, getAiKey('gemini'))
-          : await callGroq(prompt, schema, getAiKey('groq'));
+      if (p === 'gemini') {
+        const res = await callGemini(prompt, schema, getAiKey('gemini'));
+        lastUsedAiModel = res.model;
+        return {
+          text: res.text.replace(/```json|```/g, '').trim(),
+          provider: p,
+          model: res.model,
+          autoSwitchedFrom: res.autoSwitchedFrom,
+          elapsedMs: Date.now() - startedAt,
+        };
+      }
+      const res = await callGroq(prompt, schema, getAiKey('groq'));
+      lastUsedAiModel = res.model;
       return {
-        text: text.replace(/```json|```/g, '').trim(),
+        text: res.text.replace(/```json|```/g, '').trim(),
         provider: p,
+        model: res.model,
         elapsedMs: Date.now() - startedAt,
       };
     } catch (e) {
@@ -303,6 +456,8 @@ export async function callAiJson(
 export async function testAiConnection(): Promise<{
   ok: boolean;
   provider?: AiProvider;
+  model?: string;
+  autoSwitchedFrom?: string;
   elapsedMs?: number;
   message: string;
 }> {
@@ -311,17 +466,25 @@ export async function testAiConnection(): Promise<{
   }
   const startedAt = Date.now();
   try {
-    const { provider, elapsedMs } = await callAiJson('Return {"ok":true}', {
-      type: 'OBJECT',
-      properties: { ok: { type: 'BOOLEAN' } },
-      required: ['ok'],
-    });
+    const { provider, model, autoSwitchedFrom, elapsedMs } = await callAiJson(
+      'Return {"ok":true}',
+      {
+        type: 'OBJECT',
+        properties: { ok: { type: 'BOOLEAN' } },
+        required: ['ok'],
+      }
+    );
     const label = provider === 'gemini' ? 'Gemini' : 'Groq';
+    const switchNote = autoSwitchedFrom
+      ? ` (switched from ${autoSwitchedFrom})`
+      : '';
     return {
       ok: true,
       provider,
+      model,
+      autoSwitchedFrom,
       elapsedMs,
-      message: `${label} connected in ${Math.round(elapsedMs)}ms`,
+      message: `${label} (${model}) connected in ${Math.round(elapsedMs)}ms${switchNote}`,
     };
   } catch (err: unknown) {
     const elapsedMs = Date.now() - startedAt;

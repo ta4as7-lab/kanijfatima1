@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Loader2, Plus, Send, Sparkles, Trash2, X } from 'lucide-react';
 import { BazarUnit, Language } from '../types';
 import { BAZAR_UNITS, getBazarUnitLabel } from '../utils/bazarCatalog';
-import { hasAnyAiKey } from '../utils/aiClient';
+import { getLastAiModel, hasAnyAiKey } from '../utils/aiClient';
 import {
   BazarSmartItem,
   parseBazarLocal,
@@ -27,6 +27,7 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<BazarSmartItem[] | null>(null);
   const [usedAi, setUsedAi] = useState(false);
+  const [usedModel, setUsedModel] = useState('');
   const [aiError, setAiError] = useState(false);
   const [aiErrorMessage, setAiErrorMessage] = useState('');
   const [aiImproving, setAiImproving] = useState(false);
@@ -43,6 +44,7 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
     setAiError(false);
     setAiErrorMessage('');
     setUsedAi(false);
+    setUsedModel('');
 
     const local = parseBazarLocal(t);
     const shouldRunAi = hasAnyAiKey();
@@ -92,7 +94,10 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
           }
           return next;
         });
-        if (updatedAny) setUsedAi(true);
+        if (updatedAny) {
+          setUsedAi(true);
+          setUsedModel(getLastAiModel());
+        }
       } else if (res.aiError) {
         setAiError(true);
         setAiErrorMessage(res.aiErrorMessage || '');
@@ -170,7 +175,7 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
             <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center flex-wrap gap-x-2 gap-y-0.5">
               <span>{isEn ? 'Check & add to list' : 'দেখে নিয়ে লিস্টে যোগ করুন'}</span>
               <span className="font-normal text-slate-400">
-                {usedAi ? 'AI' : isEn ? 'Offline' : 'অফলাইন'}
+                {usedAi ? (usedModel ? `AI · ${usedModel}` : 'AI') : isEn ? 'Offline' : 'অফলাইন'}
               </span>
               {aiImproving && (
                 <span className="inline-flex items-center gap-1 font-normal text-[11px] text-[#E2136E] dark:text-[#FF4D94]">

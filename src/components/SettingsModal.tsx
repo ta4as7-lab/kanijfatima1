@@ -45,7 +45,15 @@ import {
 import { REPORT_PAGE_URL, normalizeReportPageUrl } from '../config/reportViewer';
 import { openReportLinkExternally } from '../utils/reportLinkOpener';
 import { isNativeCapacitor } from '../utils/notifications';
-import { getAiKey, hasAnyAiKey, setAiKey, testAiConnection } from '../utils/aiClient';
+import {
+  DEFAULT_GEMINI_MODEL,
+  getAiKey,
+  getGeminiModel,
+  hasAnyAiKey,
+  setAiKey,
+  setGeminiModel,
+  testAiConnection,
+} from '../utils/aiClient';
 import {
   CashAccountId,
   CategoryGroupId,
@@ -314,6 +322,7 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
   // Smart Add AI key & connection test state (stored only in localStorage, excluded from backups)
   const [aiGeminiDraft, setAiGeminiDraft] = useState<string>(() => getAiKey('gemini'));
   const [aiGroqDraft, setAiGroqDraft] = useState<string>(() => getAiKey('groq'));
+  const [aiModelDraft, setAiModelDraft] = useState<string>(() => getGeminiModel());
   const [aiHasKey, setAiHasKey] = useState<boolean>(() => hasAnyAiKey());
   const [aiTesting, setAiTesting] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{
@@ -324,14 +333,16 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
   const handleSaveAiKeys = () => {
     setAiKey('gemini', aiGeminiDraft);
     setAiKey('groq', aiGroqDraft);
+    setGeminiModel(aiModelDraft);
+    setAiModelDraft(getGeminiModel());
     const saved = hasAnyAiKey();
     setAiHasKey(saved);
     setAiTestResult(null);
     onNotify?.(
       saved
         ? isEn
-          ? 'AI key(s) saved on this device'
-          : 'AI কী এই ডিভাইসে সেভ হয়েছে'
+          ? 'AI settings saved on this device'
+          : 'AI সেটিংস এই ডিভাইসে সেভ হয়েছে'
         : isEn
           ? 'AI keys removed'
           : 'AI কী মুছে ফেলা হয়েছে'
@@ -345,10 +356,16 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
       setAiKey('groq', aiGroqDraft);
       setAiHasKey(hasAnyAiKey());
     }
+    const cleanModel = aiModelDraft.trim().replace(/^models\//i, '') || DEFAULT_GEMINI_MODEL;
+    if (cleanModel !== getGeminiModel()) {
+      setGeminiModel(cleanModel);
+    }
     setAiTesting(true);
     setAiTestResult(null);
     try {
       const res = await testAiConnection();
+      // Sync model field in case 404 auto-recovery discovered and saved a newer model
+      setAiModelDraft(getGeminiModel());
       setAiTestResult({ ok: res.ok, message: res.message });
     } finally {
       setAiTesting(false);
@@ -2616,6 +2633,20 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
                   placeholder={isEn ? 'Groq key (gsk_…) — backup' : 'Groq কী (gsk_…) — ব্যাকআপ'}
                   autoComplete="off"
                   className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  {isEn ? 'AI model' : 'AI মডেল'}
+                </label>
+                <input
+                  type="text"
+                  value={aiModelDraft}
+                  onChange={(e) => setAiModelDraft(e.target.value)}
+                  placeholder={DEFAULT_GEMINI_MODEL}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs font-mono text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
                 />
               </div>
             </div>
