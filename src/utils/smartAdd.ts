@@ -36,25 +36,7 @@ export interface SmartAddContext {
   defaultAccount: CashAccountId;
 }
 
-const GEMINI_KEY_STORAGE = 'hisab_smart_add_gemini_key';
 const LEARN_STORAGE = 'hisab_smart_add_learned';
-
-export function getGeminiKey(): string {
-  try {
-    return localStorage.getItem(GEMINI_KEY_STORAGE) || '';
-  } catch {
-    return '';
-  }
-}
-
-export function setGeminiKey(key: string): void {
-  try {
-    if (key.trim()) localStorage.setItem(GEMINI_KEY_STORAGE, key.trim());
-    else localStorage.removeItem(GEMINI_KEY_STORAGE);
-  } catch {
-    /* ignore */
-  }
-}
 
 type Learned = Record<string, { parentId: string; subId: string }>;
 
@@ -149,10 +131,37 @@ function stripWords(text: string, words: string[]): string {
   return out.replace(/\s+/g, ' ').trim();
 }
 
+function isBengali(s: string): boolean {
+  return /[\u0980-\u09FF]/.test(s);
+}
+
+function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= b.length; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
 interface SubCandidate {
   parentId: string;
   subId: string;
+  nameBn: string;
+  nameEn: string;
   names: string[];
+  rawNames: string[];
+  rawWords: { raw: string; norm: string }[];
   isGeneral: boolean;
 }
 
@@ -166,20 +175,90 @@ function buildCandidates(ctx: SmartAddContext): SubCandidate[] {
     const subs = getSubCategoriesForParent(pid, ctx.customCategories, ctx.customParents);
     for (const s of subs) {
       if (s.isSystem) continue;
-      const names = [s.nameBn, s.nameEn, ...(s.aliases || [])]
-        .map((n) => normalizeWord(n))
+      const rawNames = [s.nameBn, s.nameEn, ...(s.aliases || [])]
+        .map((n) => String(n || '').trim())
         .filter(Boolean);
-      out.push({ parentId: pid, subId: s.id, names, isGeneral: Boolean(s.isGeneral) });
+      const names = rawNames.map((n) => normalizeWord(n)).filter(Boolean);
+      const rawWords: { raw: string; norm: string }[] = [];
+      const seenNorm = new Set<string>();
+      for (const rn of rawNames) {
+        const clean = rn.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+        for (const tok of clean.split(' ')) {
+          const norm = normalizeWord(tok);
+          if (norm.length >= 2 && !seenNorm.has(norm)) {
+            seenNorm.add(norm);
+            rawWords.push({ raw: tok, norm });
+          }
+        }
+      }
+      out.push({
+        parentId: pid,
+        subId: s.id,
+        nameBn: s.nameBn || '',
+        nameEn: s.nameEn || '',
+        names,
+        rawNames,
+        rawWords,
+        isGeneral: Boolean(s.isGeneral),
+      });
     }
   }
   return out;
+}
+
+function pickAliasInScript(
+  cand: SubCandidate,
+  typedWord: string,
+  matchedRaw: string
+): string {
+  const wantBn = isBengali(typedWord);
+  if (matchedRaw && isBengali(matchedRaw) === wantBn) {
+    return wantBn ? matchedRaw : capitalize(matchedRaw);
+  }
+  const fallback = wantBn ? cand.nameBn : cand.nameEn;
+  if (fallback && isBengali(fallback) === wantBn) {
+    return wantBn ? fallback : capitalize(fallback);
+  }
+  const sameScript = cand.rawNames.find((n) => isBengali(n) === wantBn);
+  if (sameScript) return wantBn ? sameScript : capitalize(sameScript);
+  return wantBn ? typedWord : capitalize(typedWord);
+}
+
+function applyMatchedCorrection(
+  originalNote: string,
+  matchedWord?: string,
+  replacement?: string
+): string {
+  if (!replacement) return capitalize(originalNote);
+  const trimmed = originalNote.trim();
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length <= 1) {
+    return isBengali(trimmed) ? replacement : capitalize(replacement);
+  }
+  if (!matchedWord) return capitalize(trimmed);
+  const targetNorm = normalizeWord(matchedWord);
+  const fixed = tokens.map((tok) =>
+    normalizeWord(tok) === targetNorm
+      ? isBengali(tok)
+        ? replacement
+        : capitalize(replacement)
+      : tok
+  );
+  return capitalize(fixed.join(' '));
 }
 
 function matchCategory(
   note: string,
   ctx: SmartAddContext,
   cands: SubCandidate[]
-): { parentId: string; subId: string; confidence: number; source: 'history' | 'local' } | null {
+): {
+  parentId: string;
+  subId: string;
+  confidence: number;
+  source: 'history' | 'local';
+  matchedWord?: string;
+  replacement?: string;
+} | null {
   const text = normalizeWord(note);
   if (!text) return null;
 
@@ -204,26 +283,126 @@ function matchCategory(
 
   // 3) alias / name matching
   const words = text.split(' ');
-  let best: { c: SubCandidate; score: number } | null = null;
+  let best: { c: SubCandidate; score: number; matchedWord?: string; matchedRaw?: string } | null = null;
   for (const c of cands) {
     let score = 0;
-    for (const n of c.names) {
-      if (n === text) score = Math.max(score, 1);
-      else if (words.includes(n)) score = Math.max(score, 0.85);
-      else if (n.length >= 3 && text.includes(n)) score = Math.max(score, 0.7);
-      else if (n.length >= 4 && words.some((w) => w.length >= 4 && n.includes(w))) {
-        score = Math.max(score, 0.55);
+    let matchedWord: string | undefined;
+    let matchedRaw: string | undefined;
+    for (let i = 0; i < c.names.length; i++) {
+      const n = c.names[i];
+      const raw = c.rawNames[i];
+      if (n === text) {
+        if (1 > score) {
+          score = 1;
+          matchedWord = words.length === 1 ? words[0] : undefined;
+          matchedRaw = raw;
+        }
+      } else {
+        const hitWord = words.find((w) => w === n);
+        if (hitWord) {
+          if (0.85 > score) {
+            score = 0.85;
+            matchedWord = hitWord;
+            matchedRaw = raw;
+          }
+        } else if (n.length >= 3 && text.includes(n)) {
+          if (0.7 > score) {
+            score = 0.7;
+            matchedWord = undefined;
+            matchedRaw = raw;
+          }
+        } else if (n.length >= 4) {
+          const partWord = words.find((w) => w.length >= 4 && n.includes(w));
+          if (partWord && 0.55 > score) {
+            score = 0.55;
+            matchedWord = partWord;
+            matchedRaw = raw;
+          }
+        }
       }
     }
     if (score > 0 && c.isGeneral) score -= 0.05;
-    if (score > 0 && (!best || score > best.score)) best = { c, score };
+    if (score > 0 && (!best || score > best.score)) {
+      best = { c, score, matchedWord, matchedRaw };
+    }
   }
-  if (best && best.score >= 0.5) {
+  if (best && best.score >= 0.8) {
+    const replacement =
+      best.matchedWord && best.matchedRaw
+        ? pickAliasInScript(best.c, best.matchedWord, best.matchedRaw)
+        : undefined;
     return {
       parentId: best.c.parentId,
       subId: best.c.subId,
       confidence: Math.min(best.score, 0.9),
       source: 'local',
+      matchedWord: best.matchedWord,
+      replacement,
+    };
+  }
+
+  // 3a) fuzzy matching (Levenshtein distance <= 1, or <= 2 for words with >= 7 letters)
+  let fuzzyBest: {
+    c: SubCandidate;
+    dist: number;
+    matchedWord: string;
+    matchedRaw: string;
+    lenDiff: number;
+  } | null = null;
+  for (const w of words) {
+    if (w.length < 4) continue;
+    const maxDist = w.length >= 7 ? 2 : 1;
+    const wIsBn = isBengali(w);
+    for (const c of cands) {
+      for (const rw of c.rawWords) {
+        if (rw.norm.length < 4) continue;
+        if (isBengali(rw.norm) !== wIsBn) continue;
+        if (Math.abs(w.length - rw.norm.length) > maxDist) continue;
+        const dist = levenshtein(w, rw.norm);
+        if (dist > 0 && dist <= maxDist) {
+          const lenDiff = Math.abs(w.length - rw.norm.length);
+          const isBetter =
+            !fuzzyBest ||
+            dist < fuzzyBest.dist ||
+            (dist === fuzzyBest.dist &&
+              ((fuzzyBest.c.isGeneral && !c.isGeneral) ||
+                (fuzzyBest.c.isGeneral === c.isGeneral && lenDiff < fuzzyBest.lenDiff)));
+          if (isBetter) {
+            fuzzyBest = {
+              c,
+              dist,
+              matchedWord: w,
+              matchedRaw: rw.raw,
+              lenDiff,
+            };
+          }
+        }
+      }
+    }
+  }
+  if (fuzzyBest) {
+    return {
+      parentId: fuzzyBest.c.parentId,
+      subId: fuzzyBest.c.subId,
+      confidence: 0.75,
+      source: 'local',
+      matchedWord: fuzzyBest.matchedWord,
+      replacement: pickAliasInScript(fuzzyBest.c, fuzzyBest.matchedWord, fuzzyBest.matchedRaw),
+    };
+  }
+
+  if (best && best.score >= 0.5) {
+    const replacement =
+      best.matchedWord && best.matchedRaw
+        ? pickAliasInScript(best.c, best.matchedWord, best.matchedRaw)
+        : undefined;
+    return {
+      parentId: best.c.parentId,
+      subId: best.c.subId,
+      confidence: Math.min(best.score, 0.9),
+      source: 'local',
+      matchedWord: best.matchedWord,
+      replacement,
     };
   }
 
@@ -290,6 +469,10 @@ export function parseLocal(text: string, ctx: SmartAddContext): SmartAddItem[] {
     const m = matchCategory(note, ctx, cands);
 
     if (m) {
+      const finalNote =
+        m.source === 'local' && m.replacement
+          ? applyMatchedCorrection(note, m.matchedWord, m.replacement)
+          : capitalize(note);
       items.push({
         key: `i${idx}_${Date.now()}`,
         amount: hit.amount,
@@ -301,7 +484,7 @@ export function parseLocal(text: string, ctx: SmartAddContext): SmartAddItem[] {
         newEmoji: '',
         account,
         date,
-        note: capitalize(note),
+        note: finalNote,
         confidence: m.confidence,
         source: m.source,
       });
@@ -327,10 +510,8 @@ export function parseLocal(text: string, ctx: SmartAddContext): SmartAddItem[] {
 }
 
 // ----------------------------------------------------------------------------
-// Gemini (direct device-side fetch using user's own key from localStorage)
+// Gemini (server-side proxy route using process.env.GEMINI_API_KEY)
 // ----------------------------------------------------------------------------
-
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest'];
 
 interface AiRawItem {
   amount?: number;
@@ -344,23 +525,14 @@ interface AiRawItem {
   note?: string;
 }
 
-function sanitizeErrorMessage(msg: string, apiKey: string): string {
-  let out = msg;
-  if (apiKey) out = out.split(apiKey).join('[REDACTED]');
-  out = out.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
-  return out;
+function sanitizeErrorMessage(msg: string): string {
+  return msg.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
 }
 
 export async function parseWithGemini(
   text: string,
-  ctx: SmartAddContext,
-  apiKey?: string
+  ctx: SmartAddContext
 ): Promise<SmartAddItem[]> {
-  const key = (apiKey ?? getGeminiKey()).trim();
-  if (!key) {
-    throw new Error('HTTP 400: API key is required');
-  }
-
   const cands = buildCandidates(ctx);
   const parentList = [
     ...PARENT_CATEGORIES.filter((p) => !p.isSystem && p.id !== 'savings').map(
@@ -378,137 +550,82 @@ export async function parseWithGemini(
     return `${c.parentId}/${c.subId} = ${def?.nameEn || c.subId} / ${def?.nameBn || ''}`;
   });
 
-  const prompt = `You parse personal expense sentences (Bengali, English or mixed) for a budgeting app in Bangladesh (currency Taka).
-Today is ${getTodayISO()}. Split the text into one item per expense.
-For each item return: amount (number, Taka), parentId, subId, account (bkash|bank|cash), date (YYYY-MM-DD), note (short, in the user's language).
-Rules:
-- Prefer an EXISTING parentId and subId from the lists below. Use subId "general" if only the parent fits.
-- If no sub-category fits well, keep the best parentId, set subId to "" and fill newNameBn, newNameEn and a single emoji.
-- account defaults to ${ctx.defaultAccount}. date defaults to today.
-- Ignore text that is not an expense.
-
-PARENT CATEGORIES:
-${parentList.join('\n')}
-
-SUB-CATEGORIES (parentId/subId = English / Bengali):
-${subList.join('\n')}
-
-TEXT:
-${text}`;
-
-  const body = {
-    contents: [
-      {
-        parts: [{ text: prompt }],
-      },
-    ],
-    generationConfig: {
-      responseMimeType: 'application/json',
-    },
-  };
-
-  let lastError: Error = new Error('Network/timeout');
-
-  for (const model of GEMINI_MODELS) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 20000);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    let res: Response;
     try {
-      let res: Response;
-      try {
-        res = await fetch(
-          'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': key,
-            },
-            body: JSON.stringify(body),
-            signal: ctrl.signal,
-          }
-        );
-      } catch {
-        lastError = new Error('Network/timeout');
-        continue;
-      }
-
-      if (!res.ok) {
-        const ct = res.headers.get('content-type') || '';
-        const errJson = ct.toLowerCase().includes('json')
-          ? await res.json().catch(() => null)
-          : null;
-        const msg = sanitizeErrorMessage(String(errJson?.error?.message || ''), key);
-        const err = new Error(`HTTP ${res.status}: ${msg}`);
-        if (res.status === 400 || res.status === 403) {
-          throw err;
-        }
-        if ([404, 429, 500, 503].includes(res.status)) {
-          lastError = err;
-          continue;
-        }
-        throw err;
-      }
-
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.toLowerCase().includes('json')) {
-        throw new Error('Unexpected non-JSON response');
-      }
-
-      const data = await res.json();
-      const rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
-      const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(cleaned);
-      } catch {
-        parsed = { items: [] };
-      }
-      const rawItems: AiRawItem[] = Array.isArray(parsed)
-        ? (parsed as AiRawItem[])
-        : Array.isArray((parsed as { items?: unknown })?.items)
-          ? ((parsed as { items: AiRawItem[] }).items)
-          : [];
-
-      const validParents = new Set([
-        ...PARENT_CATEGORIES.filter((p) => !p.isSystem && p.id !== 'savings').map((p) => p.id),
-        ...ctx.customParents.map((p) => p.id),
-      ]);
-      const out: SmartAddItem[] = [];
-      rawItems.forEach((it, idx) => {
-        const amount = Number(it.amount);
-        if (!Number.isFinite(amount) || amount <= 0) return;
-        const parentId = validParents.has(String(it.parentId)) ? String(it.parentId) : 'others';
-        const subExists = cands.some((c) => c.parentId === parentId && c.subId === it.subId);
-        const wantsNew = !subExists && Boolean((it.newNameBn || it.newNameEn || '').trim());
-        const acc =
-          (['bkash', 'bank', 'cash'] as const).find((a) => a === it.account) || ctx.defaultAccount;
-        const date = /^\d{4}-\d{2}-\d{2}$/.test(String(it.date)) ? String(it.date) : getTodayISO();
-        out.push({
-          key: `ai${idx}_${Date.now()}`,
-          amount,
-          parentId,
-          subId: subExists ? String(it.subId) : wantsNew ? '' : 'general',
-          isNew: wantsNew,
-          newNameBn: (it.newNameBn || it.newNameEn || '').trim(),
-          newNameEn: (it.newNameEn || it.newNameBn || '').trim(),
-          newEmoji: (it.emoji || '').trim().slice(0, 4),
-          account: acc,
-          date,
-          note: capitalize((it.note || '').trim()),
-          confidence: wantsNew ? 0.7 : 0.85,
-          source: 'ai',
-        });
+      res = await fetch('/api/smart-add/parse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          parentList,
+          subList,
+          defaultAccount: ctx.defaultAccount,
+          todayIso: getTodayISO(),
+        }),
+        signal: ctrl.signal,
       });
-      return out;
-    } finally {
-      clearTimeout(timer);
+    } catch {
+      throw new Error('Network/timeout');
     }
-  }
 
-  throw lastError;
+    if (!res.ok) {
+      const ct = res.headers.get('content-type') || '';
+      const errJson = ct.toLowerCase().includes('json')
+        ? await res.json().catch(() => null)
+        : null;
+      const errMsg =
+        typeof errJson?.error === 'string'
+          ? errJson.error
+          : errJson?.error?.message || '';
+      throw new Error(`HTTP ${res.status}: ${sanitizeErrorMessage(String(errMsg))}`);
+    }
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.toLowerCase().includes('json')) {
+      throw new Error('Unexpected non-JSON response');
+    }
+
+    const json = (await res.json()) as { items?: AiRawItem[] };
+    const validParents = new Set([
+      ...PARENT_CATEGORIES.filter((p) => !p.isSystem && p.id !== 'savings').map((p) => p.id),
+      ...ctx.customParents.map((p) => p.id),
+    ]);
+    const out: SmartAddItem[] = [];
+    (json.items || []).forEach((it, idx) => {
+      const amount = Number(it.amount);
+      if (!Number.isFinite(amount) || amount <= 0) return;
+      const parentId = validParents.has(String(it.parentId)) ? String(it.parentId) : 'others';
+      const subExists = cands.some((c) => c.parentId === parentId && c.subId === it.subId);
+      const wantsNew = !subExists && Boolean((it.newNameBn || it.newNameEn || '').trim());
+      const acc =
+        (['bkash', 'bank', 'cash'] as const).find((a) => a === it.account) || ctx.defaultAccount;
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(String(it.date)) ? String(it.date) : getTodayISO();
+      out.push({
+        key: `ai${idx}_${Date.now()}`,
+        amount,
+        parentId,
+        subId: subExists ? String(it.subId) : wantsNew ? '' : 'general',
+        isNew: wantsNew,
+        newNameBn: (it.newNameBn || it.newNameEn || '').trim(),
+        newNameEn: (it.newNameEn || it.newNameBn || '').trim(),
+        newEmoji: (it.emoji || '').trim().slice(0, 4),
+        account: acc,
+        date,
+        note: capitalize((it.note || '').trim()),
+        confidence: wantsNew ? 0.7 : 0.85,
+        source: 'ai',
+      });
+    });
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-/** Local parse first; calls Gemini directly from the device if a user key is saved and local is unsure. */
+/** Local parse first; calls the server Gemini endpoint if local is unsure or has low confidence. */
 export async function smartParse(
   text: string,
   ctx: SmartAddContext
@@ -519,11 +636,10 @@ export async function smartParse(
   aiErrorMessage?: string;
 }> {
   const local = parseLocal(text, ctx);
-  const key = getGeminiKey().trim();
   const unsure = local.length === 0 || local.some((i) => i.confidence < 0.8);
-  if (key && unsure) {
+  if (unsure) {
     try {
-      const ai = await parseWithGemini(text, ctx, key);
+      const ai = await parseWithGemini(text, ctx);
       if (ai.length) return { items: ai, usedAi: true };
     } catch (err: unknown) {
       const rawMsg = err instanceof Error ? err.message : String(err);
@@ -531,7 +647,7 @@ export async function smartParse(
         items: local,
         usedAi: false,
         aiError: true,
-        aiErrorMessage: sanitizeErrorMessage(rawMsg, key),
+        aiErrorMessage: sanitizeErrorMessage(rawMsg),
       };
     }
   }

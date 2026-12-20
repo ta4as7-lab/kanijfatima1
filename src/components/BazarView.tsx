@@ -2345,6 +2345,7 @@ export const BazarView: React.FC<BazarViewProps> = ({
           catalog={catalog}
           fullCatalogIncludingHidden={fullCatalog}
           bazarItemMeta={data.bazarItemMeta || {}}
+          activeList={data.bazarList}
           rememberedShops={rememberedShops}
           initialItem={addModalState.editItem}
           initialPrefillName={addModalState.prefillName}

@@ -1,11 +1,9 @@
 import React, { useState } from 'react';
-import { KeyRound, Loader2, Plus, Send, Sparkles, Trash2, X } from 'lucide-react';
+import { Loader2, Plus, Send, Sparkles, Trash2, X } from 'lucide-react';
 import { BazarUnit, Language } from '../types';
 import { BAZAR_UNITS, getBazarUnitLabel } from '../utils/bazarCatalog';
 import {
   BazarSmartItem,
-  getGeminiKey,
-  setGeminiKey,
   smartParseBazar,
 } from '../utils/bazarSmartAdd';
 
@@ -29,9 +27,6 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
   const [usedAi, setUsedAi] = useState(false);
   const [aiError, setAiError] = useState(false);
   const [aiErrorMessage, setAiErrorMessage] = useState('');
-  const [showKey, setShowKey] = useState(false);
-  const [keyInput, setKeyInput] = useState(getGeminiKey());
-  const [hasKey, setHasKey] = useState(Boolean(getGeminiKey().trim()));
 
   const handleParse = async () => {
     const t = text.trim();
@@ -98,19 +93,6 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
         />
         <button
           type="button"
-          onClick={() => {
-            setKeyInput(getGeminiKey());
-            setShowKey((v) => !v);
-          }}
-          aria-label="AI key"
-          className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full ${
-            hasKey ? 'text-emerald-600' : 'text-slate-400'
-          }`}
-        >
-          <KeyRound size={16} />
-        </button>
-        <button
-          type="button"
           onClick={() => void handleParse()}
           disabled={!text.trim() || loading}
           aria-label="Send"
@@ -119,37 +101,6 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
           {loading ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
         </button>
       </div>
-
-      {showKey && (
-        <div className="mt-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 text-xs space-y-2">
-          <p className="text-slate-600 dark:text-slate-300">
-            {isEn
-              ? 'Optional: paste your free Gemini API key from aistudio.google.com. Saved only on this device (shared with Smart Add).'
-              : 'ঐচ্ছিক: aistudio.google.com থেকে আপনার ফ্রি Gemini API key পেস্ট করুন। এটি শুধু এই ডিভাইসে সেভ থাকবে (Smart Add-এর সাথে শেয়ার্ড)।'}
-          </p>
-          <div className="flex gap-2">
-            <input
-              type="password"
-              value={keyInput}
-              onChange={(e) => setKeyInput(e.target.value)}
-              placeholder="AIza…"
-              className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent px-3 py-2 outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                setGeminiKey(keyInput);
-                setHasKey(Boolean(keyInput.trim()));
-                setShowKey(false);
-                onNotify?.(isEn ? 'Saved' : 'সেভ হয়েছে');
-              }}
-              className="px-3 rounded-xl bg-[#E2136E] text-white font-bold"
-            >
-              {isEn ? 'Save' : 'সেভ'}
-            </button>
-          </div>
-        </div>
-      )}
 
       {items && (
         <div className="mt-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 space-y-2">

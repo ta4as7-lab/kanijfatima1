@@ -312,6 +312,103 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, chromium: Boolean(findChromiumExecutablePath()), hasGemini: Boolean(process.env.GEMINI_API_KEY) });
   });
 
+  const getStatusCode = (err: unknown): number | null => {
+    if (!err || typeof err !== 'object') return null;
+    const e = err as { status?: unknown; code?: unknown; message?: unknown };
+    if (typeof e.status === 'number') return e.status;
+    if (typeof e.code === 'number' && e.code >= 400 && e.code < 600) return e.code;
+    if (typeof e.message === 'string') {
+      const m = e.message.match(/\b(400|403|404|429|500|503)\b/);
+      if (m) return Number(m[1]);
+    }
+    return null;
+  };
+
+  const sanitizeMsg = (msg: string): string =>
+    msg.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]').slice(0, 200);
+
+  const runGeminiItemsPrompt = async (
+    prompt: string,
+    schema: Record<string, unknown>,
+    res: Response
+  ): Promise<unknown[] | null> => {
+    const key = process.env.GEMINI_API_KEY?.trim();
+    if (!key) {
+      res.status(503).json({ error: 'Gemini API key is not configured on the server' });
+      return null;
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey: key,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const models = ['gemini-3.5-flash-lite', 'gemini-helium'] as const;
+    let interaction: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
+    let lastErr: unknown = null;
+
+    for (const model of models) {
+      const useSchema = model === 'gemini-3.5-flash-lite';
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        const callPromise = ai.interactions.create({
+          model,
+          input: prompt,
+          response_format: useSchema
+            ? {
+                type: 'text',
+                mime_type: 'application/json',
+                schema,
+              }
+            : {
+                type: 'text',
+                mime_type: 'application/json',
+              },
+          store: false,
+        });
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Network/timeout')), 20_000);
+        });
+        interaction = await Promise.race([callPromise, timeoutPromise]);
+        break;
+      } catch (err) {
+        lastErr = err;
+        const status = getStatusCode(err);
+        if (status === 400 || status === 403) {
+          res.status(status).json({
+            error: sanitizeMsg(err instanceof Error ? err.message : 'Request rejected'),
+          });
+          return null;
+        }
+        // Retry next model only on 404, 429, 500, 503 or network/timeout errors
+        if (status !== null && ![404, 429, 500, 503].includes(status)) {
+          res.status(status).json({
+            error: sanitizeMsg(err instanceof Error ? err.message : 'AI parsing failed'),
+          });
+          return null;
+        }
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    if (!interaction || !('output_text' in interaction)) {
+      const status = getStatusCode(lastErr) ?? 503;
+      const msg = lastErr instanceof Error ? lastErr.message : 'AI parsing failed';
+      res.status(status).json({ error: sanitizeMsg(msg) });
+      return null;
+    }
+
+    const raw = interaction.output_text?.trim() || '';
+    const cleaned = raw.replace(/```json/gi, '').replace(/```/g, '').trim();
+    let parsed: unknown = JSON.parse(cleaned);
+    if (Array.isArray(parsed)) {
+      return parsed;
+    }
+    const items = (parsed as { items?: unknown })?.items;
+    return Array.isArray(items) ? items : [];
+  };
+
   app.options('/api/smart-add/parse', (req, res) => {
     applyApiCors(req, res);
     res.status(204).end();
@@ -326,17 +423,6 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: 'Text prompt is required' });
         return;
       }
-
-      const key = process.env.GEMINI_API_KEY?.trim();
-      if (!key) {
-        res.status(503).json({ error: 'Gemini API key is not configured on the server' });
-        return;
-      }
-
-      const ai = new GoogleGenAI({
-        apiKey: key,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
 
       const effectiveToday =
         typeof todayIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(todayIso)
@@ -354,6 +440,7 @@ Rules:
 - If no sub-category fits well, keep the best parentId, set subId to "" and fill newNameBn, newNameEn and a single emoji.
 - account defaults to ${effectiveAccount}. date defaults to today.
 - Ignore text that is not an expense.
+- note / name must be the item's CORRECTLY SPELLED name, fix typos and phonetic spellings (for example 'cofi' -> 'Coffee', 'ricsha' -> 'Rickshaw', 'peyaj' -> 'Onion' in English UI, 'কফি' for Bengali). Keep the language the user typed in. Do not copy a misspelled word.
 
 PARENT CATEGORIES:
 ${Array.isArray(parentList) ? parentList.join('\n') : ''}
@@ -364,114 +451,111 @@ ${Array.isArray(subList) ? subList.join('\n') : ''}
 TEXT:
 ${text}`;
 
-      const getStatusCode = (err: unknown): number | null => {
-        if (!err || typeof err !== 'object') return null;
-        const e = err as { status?: unknown; code?: unknown; message?: unknown };
-        if (typeof e.status === 'number') return e.status;
-        if (typeof e.code === 'number' && e.code >= 400 && e.code < 600) return e.code;
-        if (typeof e.message === 'string') {
-          const m = e.message.match(/\b(400|403|404|429|500|503)\b/);
-          if (m) return Number(m[1]);
-        }
-        return null;
-      };
-
-      const sanitizeMsg = (msg: string): string =>
-        msg.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]').slice(0, 200);
-
-      const models = ['gemini-3.5-flash-lite', 'gemini-helium'] as const;
-      let interaction: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
-      let lastErr: unknown = null;
-
-      for (const model of models) {
-        const useSchema = model === 'gemini-3.5-flash-lite';
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        try {
-          const callPromise = ai.interactions.create({
-            model,
-            input: prompt,
-            response_format: useSchema
-              ? {
-                  type: 'text',
-                  mime_type: 'application/json',
-                  schema: {
-                    type: 'object',
-                    properties: {
-                      items: {
-                        type: 'array',
-                        items: {
-                          type: 'object',
-                          properties: {
-                            amount: { type: 'number' },
-                            parentId: { type: 'string' },
-                            subId: { type: 'string' },
-                            newNameBn: { type: 'string' },
-                            newNameEn: { type: 'string' },
-                            emoji: { type: 'string' },
-                            account: { type: 'string' },
-                            date: { type: 'string' },
-                            note: { type: 'string' },
-                          },
-                          required: ['amount', 'parentId'],
-                        },
-                      },
-                    },
-                    required: ['items'],
-                  },
-                }
-              : {
-                  type: 'text',
-                  mime_type: 'application/json',
+      const items = await runGeminiItemsPrompt(
+        prompt,
+        {
+          type: 'object',
+          properties: {
+            items: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  amount: { type: 'number' },
+                  parentId: { type: 'string' },
+                  subId: { type: 'string' },
+                  newNameBn: { type: 'string' },
+                  newNameEn: { type: 'string' },
+                  emoji: { type: 'string' },
+                  account: { type: 'string' },
+                  date: { type: 'string' },
+                  note: { type: 'string' },
                 },
-            store: false,
-          });
-          const timeoutPromise = new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error('Network/timeout')), 20_000);
-          });
-          interaction = await Promise.race([callPromise, timeoutPromise]);
-          break;
-        } catch (err) {
-          lastErr = err;
-          const status = getStatusCode(err);
-          if (status === 400 || status === 403) {
-            res.status(status).json({
-              error: sanitizeMsg(err instanceof Error ? err.message : 'Request rejected'),
-            });
-            return;
-          }
-          // Retry next model only on 404, 429, 500, 503 or network/timeout errors
-          if (status !== null && ![404, 429, 500, 503].includes(status)) {
-            res.status(status).json({
-              error: sanitizeMsg(err instanceof Error ? err.message : 'AI parsing failed'),
-            });
-            return;
-          }
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
-      }
+                required: ['amount', 'parentId'],
+              },
+            },
+          },
+          required: ['items'],
+        },
+        res
+      );
+      if (items === null) return;
 
-      if (!interaction || !('output_text' in interaction)) {
-        const status = getStatusCode(lastErr) ?? 503;
-        const msg = lastErr instanceof Error ? lastErr.message : 'AI parsing failed';
-        res.status(status).json({ error: sanitizeMsg(msg) });
+      res.status(200).json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI parsing failed';
+      console.error('[/api/smart-add/parse] error:', sanitizeMsg(msg));
+      res.status(500).json({ error: sanitizeMsg(msg) });
+    }
+  });
+
+  app.options('/api/bazar-smart-add/parse', (req, res) => {
+    applyApiCors(req, res);
+    res.status(204).end();
+  });
+
+  app.post('/api/bazar-smart-add/parse', async (req, res) => {
+    applyApiCors(req, res);
+
+    try {
+      const { text } = req.body || {};
+      if (!text || typeof text !== 'string' || !text.trim()) {
+        res.status(400).json({ error: 'Text prompt is required' });
         return;
       }
 
-      const raw = interaction.output_text?.trim() || '';
-      const cleaned = raw.replace(/```json/gi, '').replace(/```/g, '').trim();
-      let parsed = JSON.parse(cleaned);
-      if (Array.isArray(parsed)) {
-        parsed = { items: parsed };
-      }
+      const prompt = `You parse grocery or bazar shopping list sentences (Bengali, English, or mixed) into items.
+Text to parse:
+${text}
 
-      res.status(200).json({ items: parsed?.items || [] });
+For each grocery/bazar item, return:
+- name: string (item name)
+- qty: number or null (quantity)
+- unit: string or null (one of: g, kg, l, ml, pcs, hali, dozen, packet, bundle)
+- price: number or null (price in Taka)
+- shopName: string or null (shop or seller name if mentioned, e.g. "from Karim" -> "Karim", "করিম থেকে" -> "করিম")
+
+Rules:
+- note / name must be the item's CORRECTLY SPELLED name, fix typos and phonetic spellings (for example 'cofi' -> 'Coffee', 'ricsha' -> 'Rickshaw', 'peyaj' -> 'Onion' in English UI, 'কফি' for Bengali). Keep the language the user typed in. Do not copy a misspelled word.
+
+Return JSON with format:
+{
+  "items": [
+    { "name": "...", "qty": 1, "unit": "kg", "price": 80, "shopName": null }
+  ]
+}`;
+
+      const items = await runGeminiItemsPrompt(
+        prompt,
+        {
+          type: 'object',
+          properties: {
+            items: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  qty: { type: 'number', nullable: true },
+                  unit: { type: 'string', nullable: true },
+                  price: { type: 'number', nullable: true },
+                  shopName: { type: 'string', nullable: true },
+                },
+                required: ['name'],
+              },
+            },
+          },
+          required: ['items'],
+        },
+        res
+      );
+      if (items === null) return;
+
+      res.status(200).json({ items });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI parsing failed';
-      console.error('[/api/smart-add/parse] error:', msg.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]'));
-      res.status(500).json({
-        error: msg.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]').slice(0, 200),
-      });
+      console.error('[/api/bazar-smart-add/parse] error:', sanitizeMsg(msg));
+      res.status(500).json({ error: sanitizeMsg(msg) });
     }
   });
 

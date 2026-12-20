@@ -1,14 +1,19 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
+  CheckCircle2,
   ChevronRight,
   Edit3,
   EyeOff,
+  Loader2,
   Mic,
   Plus,
   Search,
+  Sparkles,
   Star,
   Store,
+  Undo2,
   X,
 } from 'lucide-react';
 import {
@@ -37,6 +42,11 @@ import {
 } from '../utils/bazarCatalog';
 import { getBazarNodeEmoji } from '../utils/emoji';
 import { BazarSmartAddCard, BazarSmartRow } from './BazarSmartAddCard';
+import {
+  BazarSmartItem,
+  smartParseBazar,
+  toBazarPayload,
+} from '../utils/bazarSmartAdd';
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -550,6 +560,7 @@ interface BazarAddEditModalProps {
   catalog: ResolvedBazarCatalog;
   fullCatalogIncludingHidden: ResolvedBazarCatalog;
   bazarItemMeta: Record<string, BazarItemMeta>;
+  activeList?: BazarListItem[];
   rememberedShops?: string[];
   initialItem?: BazarListItem | null;
   initialPrefillName?: string;
@@ -577,6 +588,7 @@ export const BazarAddEditModal: React.FC<BazarAddEditModalProps> = ({
   catalog,
   fullCatalogIncludingHidden,
   bazarItemMeta,
+  activeList = [],
   rememberedShops = [],
   initialItem,
   initialPrefillName,
@@ -609,6 +621,29 @@ export const BazarAddEditModal: React.FC<BazarAddEditModalProps> = ({
   const [shopName, setShopName] = useState(initialItem?.shopName || '');
   const [note, setNote] = useState(initialItem?.note || '');
   const [error, setError] = useState('');
+
+  // Smart detection state (only used when adding a new item)
+  const [smartQuery, setSmartQuery] = useState('');
+  const [smartLoading, setSmartLoading] = useState(false);
+  const [smartStatus, setSmartStatus] = useState<{
+    isNew: boolean;
+    label: string;
+    isDuplicate: boolean;
+    usedAi: boolean;
+  } | null>(null);
+  const [smartExtraItems, setSmartExtraItems] = useState<BazarSmartItem[]>([]);
+  const [smartExtraAdded, setSmartExtraAdded] = useState(0);
+  const [smartSnapshot, setSmartSnapshot] = useState<{
+    directQuery: string;
+    l1Id: string;
+    l2Id: string;
+    l3Id: string;
+    customName: string;
+    qtyStr: string;
+    unit: BazarUnit;
+    estPriceStr: string;
+    shopName: string;
+  } | null>(null);
 
   // Per-level search & custom add/rename state
   const [l1Filter, setL1Filter] = useState('');
@@ -715,6 +750,116 @@ export const BazarAddEditModal: React.FC<BazarAddEditModalProps> = ({
         setShopName(meta.lastShop);
       }
     }
+  };
+
+  const handleSmartDetect = async () => {
+    const q = smartQuery.trim();
+    if (!q || smartLoading || initialItem) return;
+    setSmartLoading(true);
+    setError('');
+    setSmartExtraAdded(0);
+    setSmartSnapshot({
+      directQuery,
+      l1Id,
+      l2Id,
+      l3Id,
+      customName,
+      qtyStr,
+      unit,
+      estPriceStr,
+      shopName,
+    });
+    try {
+      const res = await smartParseBazar(q, {
+        catalog,
+        bazarItemMeta,
+        activeList,
+      });
+      if (!res.items.length) {
+        setSmartStatus(null);
+        setSmartExtraItems([]);
+        setError(
+          isEn
+            ? 'Could not detect an item. Try: tomato 2 kg 120 from Karim'
+            : 'আইটেম বোঝা যায়নি। উদাহরণ: টমেটো ২ কেজি ১২০ করিম থেকে'
+        );
+        return;
+      }
+      const [first, ...rest] = res.items;
+      const meta = first.catalogId ? bazarItemMeta[first.catalogId] : undefined;
+      const matchedNode = first.catalogId ? catalog.l3Map.get(first.catalogId) : undefined;
+      const groupNode = catalog.l2Map.get(first.l2Id || '') || catalog.l1Map.get(first.l1Id || '');
+
+      if (matchedNode) {
+        setL1Id(matchedNode.l1Id);
+        setL2Id(matchedNode.l2Id);
+        setL3Id(matchedNode.id);
+        setCustomName('');
+        setDirectQuery('');
+      } else {
+        setL1Id(first.l1Id || 'others');
+        setL2Id(first.l2Id || 'other_general');
+        setL3Id('');
+        setCustomName(first.name);
+        setDirectQuery('');
+      }
+
+      const nextQty = first.qty ?? meta?.lastQty ?? 1;
+      setQtyStr(String(nextQty));
+      setUnit(first.unit ?? meta?.lastUnit ?? matchedNode?.defaultUnit ?? 'kg');
+
+      if (first.price && first.price > 0) {
+        setEstPriceStr(String(Math.round(first.price)));
+      } else if (meta?.lastPrice && meta.lastPrice > 0) {
+        setEstPriceStr(String(Math.round(meta.lastPrice)));
+      } else if (meta?.lastPricePerUnit && meta.lastPricePerUnit > 0) {
+        setEstPriceStr(String(Math.round(meta.lastPricePerUnit * nextQty)));
+      }
+
+      if (first.shopName) {
+        setShopName(first.shopName);
+      } else if (meta?.lastShop && !shopName.trim()) {
+        setShopName(meta.lastShop);
+      }
+
+      const groupLabel = groupNode ? getBazarNodeName(groupNode, lang) : '';
+      const itemLabel = matchedNode ? getBazarNodeName(matchedNode, lang) : first.name;
+      setSmartStatus({
+        isNew: Boolean(first.isNew || !matchedNode),
+        label: groupLabel ? `${groupLabel} › ${itemLabel}` : itemLabel,
+        isDuplicate: Boolean(first.isDuplicate),
+        usedAi: res.usedAi,
+      });
+      setSmartExtraItems(rest);
+    } finally {
+      setSmartLoading(false);
+    }
+  };
+
+  const handleUndoSmartDetect = () => {
+    if (!smartSnapshot) return;
+    setDirectQuery(smartSnapshot.directQuery);
+    setL1Id(smartSnapshot.l1Id);
+    setL2Id(smartSnapshot.l2Id);
+    setL3Id(smartSnapshot.l3Id);
+    setCustomName(smartSnapshot.customName);
+    setQtyStr(smartSnapshot.qtyStr);
+    setUnit(smartSnapshot.unit);
+    setEstPriceStr(smartSnapshot.estPriceStr);
+    setShopName(smartSnapshot.shopName);
+    setSmartStatus(null);
+    setSmartExtraItems([]);
+    setSmartExtraAdded(0);
+    setSmartSnapshot(null);
+  };
+
+  const handleAddExtraSmartItems = () => {
+    if (!smartExtraItems.length) return;
+    for (const extra of smartExtraItems) {
+      onSaveItem(toBazarPayload(extra, lang));
+    }
+    setSmartExtraAdded(smartExtraItems.length);
+    setSmartExtraItems([]);
   };
 
   const handleManageSubmit = () => {
@@ -847,6 +992,121 @@ export const BazarAddEditModal: React.FC<BazarAddEditModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Smart AI/offline detection bar (new items only) */}
+        {!initialItem && (
+          <div className="rounded-xl bg-[#FDE7F1]/40 dark:bg-[#E2136E]/10 border border-[#E2136E]/20 p-2.5 space-y-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <div className="relative flex-1 min-w-0">
+                <Sparkles className="w-4 h-4 text-[#E2136E] dark:text-[#FF4D94] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={smartQuery}
+                  onChange={(e) => setSmartQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSmartDetect();
+                    }
+                  }}
+                  placeholder={
+                    isEn
+                      ? 'Type like: tomato 2 kg 120 from Karim'
+                      : 'লিখুন: টমেটো ২ কেজি ১২০ করিম থেকে'
+                  }
+                  className="w-full min-h-[44px] pl-8 pr-2.5 rounded-xl bg-white dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-xs sm:text-sm text-[#1F2430] dark:text-[#F1EEF5] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSmartDetect()}
+                disabled={!smartQuery.trim() || smartLoading}
+                className="min-h-[44px] px-3 rounded-xl bg-[#E2136E] text-white text-xs font-bold shrink-0 inline-flex items-center justify-center gap-1 disabled:opacity-45 hover:bg-[#C61060]"
+              >
+                {smartLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>{isEn ? 'Detect' : 'শনাক্ত'}</span>
+              </button>
+            </div>
+
+            {smartStatus && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg font-bold ${
+                    smartStatus.isNew
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/35 dark:text-amber-200'
+                      : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/35 dark:text-emerald-200'
+                  }`}
+                >
+                  {smartStatus.isNew ? (
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className="break-words">
+                    {smartStatus.isNew
+                      ? isEn
+                        ? 'New item'
+                        : 'নতুন আইটেম'
+                      : isEn
+                        ? `Detected: ${smartStatus.label}`
+                        : `শনাক্ত: ${smartStatus.label}`}
+                  </span>
+                </span>
+
+                {smartStatus.isDuplicate && (
+                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-900/25 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 font-bold">
+                    <AlertTriangle className="w-3 h-3 shrink-0" />
+                    {isEn ? 'Already in list' : 'লিস্টে আগে থেকেই আছে'}
+                  </span>
+                )}
+
+                {smartSnapshot && (
+                  <button
+                    type="button"
+                    onClick={handleUndoSmartDetect}
+                    className="min-h-[44px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[#E2136E] dark:text-[#FF4D94] font-bold underline underline-offset-2 hover:bg-white/60 dark:hover:bg-white/10"
+                  >
+                    <Undo2 className="w-3 h-3" />
+                    {isEn ? 'Undo' : 'আগের অবস্থায় ফিরুন'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {smartStatus && !smartStatus.usedAi && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isEn ? 'Offline detection' : 'অফলাইন শনাক্তকরণ'}
+              </p>
+            )}
+
+            {smartExtraItems.length > 0 && (
+              <button
+                type="button"
+                onClick={handleAddExtraSmartItems}
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-[#1C1923] border border-[#E2136E]/35 text-[#E2136E] dark:text-[#FF4D94] text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#FDE7F1]/60 dark:hover:bg-[#E2136E]/15"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isEn
+                    ? `+${smartExtraItems.length} more detected. Add all to list`
+                    : `+আরও ${formatDigits(smartExtraItems.length, lang)}টি শনাক্ত হয়েছে। সব লিস্টে যোগ করুন`}
+                </span>
+              </button>
+            )}
+
+            {smartExtraAdded > 0 && (
+              <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                {isEn
+                  ? `${smartExtraAdded} extra item(s) added to list`
+                  : `আরও ${formatDigits(smartExtraAdded, lang)}টি আইটেম লিস্টে যোগ হয়েছে`}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Direct search inside Add Item modal */}
         <div className="space-y-1.5">
