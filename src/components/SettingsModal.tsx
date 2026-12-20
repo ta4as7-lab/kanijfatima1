@@ -17,7 +17,9 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
+  KeyRound,
   Languages,
+  Loader2,
   Lock,
   Moon,
   Pencil,
@@ -43,6 +45,7 @@ import {
 import { REPORT_PAGE_URL, normalizeReportPageUrl } from '../config/reportViewer';
 import { openReportLinkExternally } from '../utils/reportLinkOpener';
 import { isNativeCapacitor } from '../utils/notifications';
+import { getAiKey, hasAnyAiKey, setAiKey, testAiConnection } from '../utils/aiClient';
 import {
   CashAccountId,
   CategoryGroupId,
@@ -307,6 +310,50 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
     text: string;
   } | null>(null);
   const [showCopyBackupFallback, setShowCopyBackupFallback] = useState(false);
+
+  // Smart Add AI key & connection test state (stored only in localStorage, excluded from backups)
+  const [aiGeminiDraft, setAiGeminiDraft] = useState<string>(() => getAiKey('gemini'));
+  const [aiGroqDraft, setAiGroqDraft] = useState<string>(() => getAiKey('groq'));
+  const [aiHasKey, setAiHasKey] = useState<boolean>(() => hasAnyAiKey());
+  const [aiTesting, setAiTesting] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  const handleSaveAiKeys = () => {
+    setAiKey('gemini', aiGeminiDraft);
+    setAiKey('groq', aiGroqDraft);
+    const saved = hasAnyAiKey();
+    setAiHasKey(saved);
+    setAiTestResult(null);
+    onNotify?.(
+      saved
+        ? isEn
+          ? 'AI key(s) saved on this device'
+          : 'AI কী এই ডিভাইসে সেভ হয়েছে'
+        : isEn
+          ? 'AI keys removed'
+          : 'AI কী মুছে ফেলা হয়েছে'
+    );
+  };
+
+  const handleTestAiConnection = async () => {
+    if (aiTesting) return;
+    if (aiGeminiDraft.trim() !== getAiKey('gemini') || aiGroqDraft.trim() !== getAiKey('groq')) {
+      setAiKey('gemini', aiGeminiDraft);
+      setAiKey('groq', aiGroqDraft);
+      setAiHasKey(hasAnyAiKey());
+    }
+    setAiTesting(true);
+    setAiTestResult(null);
+    try {
+      const res = await testAiConnection();
+      setAiTestResult({ ok: res.ok, message: res.message });
+    } finally {
+      setAiTesting(false);
+    }
+  };
 
   useEffect(() => {
     setUserNameInput(data.settings.userName || '');
@@ -2508,6 +2555,129 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
                 </div>
                 {pinError && <p className="text-xs text-red-600 dark:text-red-400">{pinError}</p>}
               </form>
+            )}
+          </div>
+
+          {/* Smart Add AI Keys & Connection Test */}
+          <div className="p-3.5 rounded-[18px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <KeyRound
+                  className={`w-5 h-5 shrink-0 ${
+                    aiHasKey
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-[#E2136E] dark:text-[#FF4D94]'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5]">
+                    {isEn ? 'Smart Add AI' : 'স্মার্ট অ্যাড AI'}
+                  </p>
+                  <p className="text-xs text-[#7A8190] dark:text-slate-400">
+                    {isEn
+                      ? 'Sent directly to Gemini/Groq from this device. Excluded from backups.'
+                      : 'সরাসরি এই ডিভাইস থেকে Gemini/Groq-এ পাঠানো হয়। ব্যাকআপে যুক্ত হয় না।'}
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`text-[11px] font-bold shrink-0 ${
+                  aiHasKey
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-slate-400 dark:text-slate-500'
+                }`}
+              >
+                {aiHasKey ? (isEn ? 'Saved' : 'সেভ আছে') : isEn ? 'Not set' : 'নেই'}
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              <div className="space-y-1">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  {isEn ? 'Gemini key (AIza…)' : 'Gemini কী (AIza…)'}
+                </label>
+                <input
+                  type="password"
+                  value={aiGeminiDraft}
+                  onChange={(e) => setAiGeminiDraft(e.target.value)}
+                  placeholder={isEn ? 'Gemini key (AIza…)' : 'Gemini কী (AIza…)'}
+                  autoComplete="off"
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  {isEn ? 'Groq key (gsk_…) — backup' : 'Groq কী (gsk_…) — ব্যাকআপ'}
+                </label>
+                <input
+                  type="password"
+                  value={aiGroqDraft}
+                  onChange={(e) => setAiGroqDraft(e.target.value)}
+                  placeholder={isEn ? 'Groq key (gsk_…) — backup' : 'Groq কী (gsk_…) — ব্যাকআপ'}
+                  autoComplete="off"
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={handleSaveAiKeys}
+                className="min-h-[40px] px-4 rounded-xl bg-gradient-to-r from-[#E2136E] to-[#FF4D94] text-xs font-bold text-white whitespace-nowrap"
+              >
+                {isEn ? 'Save' : 'সংরক্ষণ'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTestAiConnection()}
+                disabled={aiTesting}
+                className="flex-1 min-h-[40px] px-3 rounded-xl border border-[#E2136E]/25 bg-[#FDE7F1] dark:bg-[#E2136E]/15 text-xs font-semibold text-[#E2136E] dark:text-[#FF4D94] hover:brightness-95 flex items-center justify-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+              >
+                {aiTesting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {aiTesting
+                    ? isEn
+                      ? 'Testing…'
+                      : 'পরীক্ষা চলছে…'
+                    : isEn
+                      ? 'Test AI connection'
+                      : 'AI সংযোগ পরীক্ষা'}
+                </span>
+              </button>
+            </div>
+
+            {aiTestResult && (
+              <div
+                className={`rounded-xl border px-3 py-2 text-xs space-y-0.5 ${
+                  aiTestResult.ok
+                    ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                    : 'border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200'
+                }`}
+              >
+                <p className="font-semibold">
+                  {aiTestResult.ok
+                    ? isEn
+                      ? `Success: ${aiTestResult.message}`
+                      : `সফল: ${aiTestResult.message}`
+                    : isEn
+                      ? 'Connection failed'
+                      : 'সংযোগ ব্যর্থ হয়েছে'}
+                </p>
+                {!aiTestResult.ok &&
+                  aiTestResult.message
+                    .split(' | ')
+                    .slice(0, 3)
+                    .map((line, i) => (
+                      <p key={i} className="text-[10px] font-mono break-words leading-snug opacity-90">
+                        {line.slice(0, 220)}
+                      </p>
+                    ))}
+              </div>
             )}
           </div>
 

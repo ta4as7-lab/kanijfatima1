@@ -54,7 +54,7 @@ export function SmartTextBox<T>({
       onResult(res.values);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setMeta({ usedAi: false, aiError: msg.slice(0, 160) });
+      setMeta({ usedAi: false, aiError: msg.slice(0, 420) });
     } finally {
       setLoading(false);
     }
@@ -193,15 +193,23 @@ export function SmartTextBox<T>({
       )}
 
       {meta?.aiError && (
-        <div className="px-1">
-          <p className="text-[11px] text-amber-600">
+        <div className="px-1 space-y-0.5">
+          <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
             {isEn
               ? 'AI unavailable, used offline detection.'
               : 'AI পাওয়া যায়নি, অফলাইন ডিটেকশন ব্যবহার হয়েছে।'}
           </p>
-          <p className="text-[10px] text-slate-400 dark:text-slate-500 font-mono break-words mt-0.5">
-            {meta.aiError.slice(0, 160)}
-          </p>
+          {meta.aiError
+            .split(' | ')
+            .slice(0, 3)
+            .map((line, i) => (
+              <p
+                key={i}
+                className="text-[10px] text-slate-500 dark:text-slate-400 font-mono break-words leading-snug"
+              >
+                {line.slice(0, 220)}
+              </p>
+            ))}
         </div>
       )}
     </div>

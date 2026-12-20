@@ -981,7 +981,7 @@ export async function smartParseDebt(
     return {
       ...local,
       usedAi: false,
-      aiError: sanitizeErrorMessage(msg).slice(0, 160),
+      aiError: sanitizeErrorMessage(msg).slice(0, 420),
     };
   }
 }

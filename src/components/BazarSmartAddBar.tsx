@@ -122,15 +122,21 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
           </div>
 
           {aiError && (
-            <div>
-              <p className="text-[11px] text-amber-600">
+            <div className="space-y-0.5">
+              <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
                 {isEn ? 'AI unavailable, used offline detection.' : 'AI পাওয়া যায়নি, অফলাইন ডিটেকশন ব্যবহার হয়েছে।'}
               </p>
-              {aiErrorMessage && (
-                <p className="text-[10px] text-slate-400 dark:text-slate-500 break-words font-mono mt-0.5">
-                  {aiErrorMessage.slice(0, 160)}
-                </p>
-              )}
+              {(aiErrorMessage || 'No internet / request blocked')
+                .split(' | ')
+                .slice(0, 3)
+                .map((line, i) => (
+                  <p
+                    key={i}
+                    className="text-[10px] text-slate-500 dark:text-slate-400 break-words font-mono leading-snug"
+                  >
+                    {line.slice(0, 220)}
+                  </p>
+                ))}
             </div>
           )}
 

@@ -30,8 +30,65 @@ const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-lat
 const GROQ_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
 const TIMEOUT_MS = 20000;
 
-function short(s: string, n = 100): string {
+function short(s: string, n = 120): string {
   return s.replace(/\s+/g, ' ').trim().slice(0, n);
+}
+
+function redactKeys(msg: string): string {
+  let out = String(msg || '')
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]')
+    .replace(/gsk_[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
+  const geminiKey = getAiKey('gemini');
+  const groqKey = getAiKey('groq');
+  if (geminiKey) out = out.split(geminiKey).join('[REDACTED]');
+  if (groqKey) out = out.split(groqKey).join('[REDACTED]');
+  return out;
+}
+
+function isOwnApiRoute(url: string): boolean {
+  const u = url.trim();
+  if (u.startsWith('/api/') || u === '/api') return true;
+  try {
+    const parsed = new URL(u);
+    return (
+      typeof window !== 'undefined' &&
+      parsed.host === window.location.host &&
+      parsed.pathname.startsWith('/api')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function formatHttpError(url: string, status: number, rawMessage: string): string {
+  const detail = short(redactKeys(rawMessage), 120);
+  const suffix = detail ? `: ${detail}` : '';
+  if (status === 401 || status === 403) {
+    return `API key rejected (401/403) · HTTP ${status}${suffix}`;
+  }
+  if (status === 429) {
+    return `Quota or rate limit (429) · HTTP ${status}${suffix}`;
+  }
+  if (status === 404) {
+    if (isOwnApiRoute(url)) {
+      return `Server endpoint not reachable · HTTP ${status}${suffix}`;
+    }
+    return `Model not found (404) · HTTP ${status}${suffix}`;
+  }
+  if (status === 400 && /api[\s_-]?key|invalid[\s_-]?key|unauthorized/i.test(detail)) {
+    return `API key rejected (401/403) · HTTP ${status}${suffix}`;
+  }
+  if (isOwnApiRoute(url) && status >= 500) {
+    return `Server endpoint not reachable · HTTP ${status}${suffix}`;
+  }
+  return `HTTP ${status}${suffix}`;
+}
+
+export function classifyAiError(err: unknown): string {
+  const msg = short(redactKeys(err instanceof Error ? err.message : String(err || '')), 420);
+  if (!msg) return 'No internet / request blocked';
+  if (/no (?:ai|api|gemini) key/i.test(msg)) return 'No API key set';
+  return msg;
 }
 
 async function postJson(
@@ -40,7 +97,11 @@ async function postJson(
   body: unknown
 ): Promise<{ status: number; json: any }> {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, TIMEOUT_MS);
   let res: Response;
   let text: string;
   try {
@@ -51,8 +112,24 @@ async function postJson(
       signal: ctrl.signal,
     });
     text = await res.text();
-  } catch {
-    throw new Error('Network/timeout');
+  } catch (err: unknown) {
+    const rawDetail = short(redactKeys(err instanceof Error ? err.message : String(err || '')), 120);
+    if (timedOut || (err instanceof Error && err.name === 'AbortError')) {
+      throw Object.assign(
+        new Error(`Request timed out (${TIMEOUT_MS / 1000}s)${rawDetail ? `: ${rawDetail}` : ''}`),
+        { kind: 'timeout' }
+      );
+    }
+    if (isOwnApiRoute(url)) {
+      throw Object.assign(
+        new Error(`Server endpoint not reachable${rawDetail ? `: ${rawDetail}` : ''}`),
+        { kind: 'network' }
+      );
+    }
+    throw Object.assign(
+      new Error(`No internet / request blocked${rawDetail ? `: ${rawDetail}` : ''}`),
+      { kind: 'network' }
+    );
   } finally {
     clearTimeout(timer);
   }
@@ -63,13 +140,17 @@ async function postJson(
     /* not json */
   }
   if (!res.ok) {
-    const msg = json?.error?.message || json?.message || short(text, 80);
-    throw Object.assign(new Error(`HTTP ${res.status}: ${short(String(msg), 90)}`), {
+    const msg = json?.error?.message || json?.message || text || res.statusText || '';
+    throw Object.assign(new Error(formatHttpError(url, res.status, String(msg))), {
       status: res.status,
     });
   }
   if (json === null) {
-    throw new Error(`Non-JSON response: ${short(text, 80)}`);
+    const detail = short(redactKeys(text), 120);
+    if (isOwnApiRoute(url) || /^\s*<!doctype|^\s*<html/i.test(text)) {
+      throw new Error(`Server endpoint not reachable · HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
+    }
+    throw new Error(`Unexpected response · HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
   }
   return { status: res.status, json };
 }
@@ -92,13 +173,14 @@ async function callGemini(prompt: string, schema: object, key: string): Promise<
       );
       const text: string =
         json?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || '').join('') || '';
-      if (!text) throw new Error('Empty response');
+      if (!text) throw new Error('Empty response from Gemini');
       return text;
     } catch (e) {
       lastErr = e as Error;
       const st = (e as { status?: number }).status;
+      const kind = (e as { kind?: string }).kind;
       if (st === 400 || st === 401 || st === 403) break; // key problem: do not try other models
-      if (lastErr.message === 'Network/timeout') break; // other models will not help
+      if (kind === 'timeout' || kind === 'network') break; // other models will not help
     }
   }
   throw lastErr;
@@ -123,13 +205,14 @@ ${JSON.stringify(schema)}`;
         }
       );
       const text: string = json?.choices?.[0]?.message?.content || '';
-      if (!text) throw new Error('Empty response');
+      if (!text) throw new Error('Empty response from Groq');
       return text;
     } catch (e) {
       lastErr = e as Error;
       const st = (e as { status?: number }).status;
+      const kind = (e as { kind?: string }).kind;
       if (st === 400 || st === 401 || st === 403) break;
-      if (lastErr.message === 'Network/timeout') break;
+      if (kind === 'timeout' || kind === 'network') break;
     }
   }
   throw lastErr;
@@ -137,7 +220,7 @@ ${JSON.stringify(schema)}`;
 
 /**
  * Calls every provider that has a saved key, one after another, until one works.
- * Returns the raw JSON text. Throws one short combined error when all fail.
+ * Returns the raw JSON text. Throws one clear combined error when all fail.
  * The key is never included in any message.
  */
 export async function callAiJson(
@@ -147,7 +230,7 @@ export async function callAiJson(
   const order: AiProvider[] = [];
   if (getAiKey('gemini')) order.push('gemini');
   if (getAiKey('groq')) order.push('groq');
-  if (!order.length) throw new Error('No AI key saved');
+  if (!order.length) throw new Error('No API key set');
   const errors: string[] = [];
   for (const p of order) {
     try {
@@ -157,8 +240,29 @@ export async function callAiJson(
           : await callGroq(prompt, schema, getAiKey('groq'));
       return { text: text.replace(/```json|```/g, '').trim(), provider: p };
     } catch (e) {
-      errors.push(`${p}: ${(e as Error).message}`);
+      errors.push(`${p}: ${redactKeys((e as Error).message)}`);
     }
   }
-  throw new Error(errors.join(' | ').slice(0, 220));
+  throw new Error(errors.join(' | ').slice(0, 420));
+}
+
+export async function testAiConnection(): Promise<{
+  ok: boolean;
+  provider?: AiProvider;
+  message: string;
+}> {
+  if (!hasAnyAiKey()) {
+    return { ok: false, message: 'No API key set' };
+  }
+  try {
+    const { provider } = await callAiJson('Return JSON {"ok":true}.', {
+      type: 'OBJECT',
+      properties: { ok: { type: 'BOOLEAN' } },
+      required: ['ok'],
+    });
+    const label = provider === 'gemini' ? 'Gemini' : 'Groq';
+    return { ok: true, provider, message: `${label} connected` };
+  } catch (err: unknown) {
+    return { ok: false, message: classifyAiError(err) };
+  }
 }

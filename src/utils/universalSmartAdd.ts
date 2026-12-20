@@ -625,7 +625,7 @@ export async function smartParseUniversal(
       items: local,
       usedAi: false,
       aiError: true,
-      aiErrorMessage: sanitizeErrorMessage(rawMsg).slice(0, 160),
+      aiErrorMessage: sanitizeErrorMessage(rawMsg).slice(0, 420),
     };
   }
 }
