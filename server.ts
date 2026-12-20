@@ -6,6 +6,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import puppeteer, { type Browser } from 'puppeteer-core';
+import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -308,7 +309,122 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, chromium: Boolean(findChromiumExecutablePath()) });
+    res.json({ ok: true, chromium: Boolean(findChromiumExecutablePath()), hasGemini: Boolean(process.env.GEMINI_API_KEY) });
+  });
+
+  app.options('/api/smart-add/parse', (req, res) => {
+    applyApiCors(req, res);
+    res.status(204).end();
+  });
+
+  app.post('/api/smart-add/parse', async (req, res) => {
+    applyApiCors(req, res);
+
+    try {
+      const { text, parentList, subList, defaultAccount, todayIso, apiKey } = req.body || {};
+      if (!text || typeof text !== 'string' || !text.trim()) {
+        res.status(400).json({ error: 'Text prompt is required' });
+        return;
+      }
+
+      const key = (typeof apiKey === 'string' && apiKey.trim()) || process.env.GEMINI_API_KEY?.trim();
+      if (!key) {
+        res.status(503).json({ error: 'Gemini API key is not configured on the server' });
+        return;
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey: key,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const effectiveToday =
+        typeof todayIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(todayIso)
+          ? todayIso
+          : new Date().toISOString().slice(0, 10);
+      const effectiveAccount = ['bkash', 'bank', 'cash'].includes(defaultAccount)
+        ? defaultAccount
+        : 'cash';
+
+      const prompt = `You parse personal expense sentences (Bengali, English or mixed) for a budgeting app in Bangladesh (currency Taka).
+Today is ${effectiveToday}. Split the text into one item per expense.
+For each item return: amount (number, Taka), parentId, subId, account (bkash|bank|cash), date (YYYY-MM-DD), note (short, in the user's language).
+Rules:
+- Prefer an EXISTING parentId and subId from the lists below. Use subId "general" if only the parent fits.
+- If no sub-category fits well, keep the best parentId, set subId to "" and fill newNameBn, newNameEn and a single emoji.
+- account defaults to ${effectiveAccount}. date defaults to today.
+- Ignore text that is not an expense.
+
+PARENT CATEGORIES:
+${Array.isArray(parentList) ? parentList.join('\n') : ''}
+
+SUB-CATEGORIES (parentId/subId = English / Bengali):
+${Array.isArray(subList) ? subList.join('\n') : ''}
+
+TEXT:
+${text}`;
+
+      let interaction;
+      try {
+        interaction = await ai.interactions.create({
+          model: 'gemini-3.5-flash-lite',
+          input: prompt,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                items: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      amount: { type: 'number' },
+                      parentId: { type: 'string' },
+                      subId: { type: 'string' },
+                      newNameBn: { type: 'string' },
+                      newNameEn: { type: 'string' },
+                      emoji: { type: 'string' },
+                      account: { type: 'string' },
+                      date: { type: 'string' },
+                      note: { type: 'string' },
+                    },
+                    required: ['amount', 'parentId'],
+                  },
+                },
+              },
+              required: ['items'],
+            },
+          },
+          store: false,
+        });
+      } catch {
+        interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+          },
+          store: false,
+        });
+      }
+
+      const raw = interaction.output_text?.trim() || '';
+      const cleaned = raw.replace(/```json/gi, '').replace(/```/g, '').trim();
+      let parsed = JSON.parse(cleaned);
+      if (Array.isArray(parsed)) {
+        parsed = { items: parsed };
+      }
+
+      res.status(200).json({ items: parsed?.items || [] });
+    } catch (err) {
+      console.error('[/api/smart-add/parse] error:', err);
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'AI parsing failed',
+      });
+    }
   });
 
   app.post('/api/report-pdf', async (req, res) => {

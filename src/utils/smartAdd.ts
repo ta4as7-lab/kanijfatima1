@@ -327,7 +327,7 @@ export function parseLocal(text: string, ctx: SmartAddContext): SmartAddItem[] {
 }
 
 // ----------------------------------------------------------------------------
-// Gemini (direct REST call from the device, user's own API key)
+// Gemini (server-side proxy route using process.env.GEMINI_API_KEY)
 // ----------------------------------------------------------------------------
 
 interface AiRawItem {
@@ -345,7 +345,7 @@ interface AiRawItem {
 export async function parseWithGemini(
   text: string,
   ctx: SmartAddContext,
-  apiKey: string
+  apiKey?: string
 ): Promise<SmartAddItem[]> {
   const cands = buildCandidates(ctx);
   const parentList = [
@@ -353,95 +353,55 @@ export async function parseWithGemini(
       (p) => `${p.id} = ${p.nameEn} / ${p.nameBn}`
     ),
     ...ctx.customParents.map((p) => `${p.id} = ${p.nameEn} / ${p.nameBn}`),
-  ].join('\n');
-  const subList = cands
-    .map((c) => {
-      const def = [...BUILTIN_SUBCATEGORIES, ...ctx.customCategories.map((x) => ({ ...x, parentId: x.parentId || x.groupId }))]
-        .find((s) => s.id === c.subId && s.parentId === c.parentId) as
-        | { nameEn?: string; nameBn?: string }
-        | undefined;
-      return `${c.parentId}/${c.subId} = ${def?.nameEn || c.subId} / ${def?.nameBn || ''}`;
-    })
-    .join('\n');
+  ];
+  const subList = cands.map((c) => {
+    const def = [
+      ...BUILTIN_SUBCATEGORIES,
+      ...ctx.customCategories.map((x) => ({ ...x, parentId: x.parentId || x.groupId })),
+    ].find((s) => s.id === c.subId && s.parentId === c.parentId) as
+      | { nameEn?: string; nameBn?: string }
+      | undefined;
+    return `${c.parentId}/${c.subId} = ${def?.nameEn || c.subId} / ${def?.nameBn || ''}`;
+  });
 
-  const prompt = `You parse personal expense sentences (Bengali, English or mixed) for a budgeting app in Bangladesh (currency Taka).
-Today is ${getTodayISO()}. Split the text into one item per expense.
-For each item return: amount (number, Taka), parentId, subId, account (bkash|bank|cash), date (YYYY-MM-DD), note (short, in the user's language).
-Rules:
-- Prefer an EXISTING parentId and subId from the lists below. Use subId "general" if only the parent fits.
-- If no sub-category fits well, keep the best parentId, set subId to "" and fill newNameBn, newNameEn and a single emoji.
-- account defaults to ${ctx.defaultAccount}. date defaults to today.
-- Ignore text that is not an expense.
-
-PARENT CATEGORIES:
-${parentList}
-
-SUB-CATEGORIES (parentId/subId = English / Bengali):
-${subList}
-
-TEXT:
-${text}`;
-
-  const body = {
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: 'OBJECT',
-        properties: {
-          items: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              properties: {
-                amount: { type: 'NUMBER' },
-                parentId: { type: 'STRING' },
-                subId: { type: 'STRING' },
-                newNameBn: { type: 'STRING' },
-                newNameEn: { type: 'STRING' },
-                emoji: { type: 'STRING' },
-                account: { type: 'STRING' },
-                date: { type: 'STRING' },
-                note: { type: 'STRING' },
-              },
-              required: ['amount', 'parentId'],
-            },
-          },
-        },
-        required: ['items'],
-      },
-    },
-  };
+  const effectiveKey = apiKey || getGeminiKey() || undefined;
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 10000);
+  const timer = setTimeout(() => ctrl.abort(), 15000);
   try {
-    const res = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        body: JSON.stringify(body),
-        signal: ctrl.signal,
-      }
-    );
-    if (!res.ok) throw new Error(`Gemini ${res.status}`);
-    const json = await res.json();
-    const raw: string = json?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || '').join('') || '';
-    const parsed = JSON.parse(raw.replace(/```json|```/g, '').trim()) as { items?: AiRawItem[] };
+    const res = await fetch('/api/smart-add/parse', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text,
+        parentList,
+        subList,
+        defaultAccount: ctx.defaultAccount,
+        todayIso: getTodayISO(),
+        apiKey: effectiveKey,
+      }),
+      signal: ctrl.signal,
+    });
+
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData?.error || `Server Gemini error: ${res.status}`);
+    }
+
+    const json = (await res.json()) as { items?: AiRawItem[] };
     const validParents = new Set([
       ...PARENT_CATEGORIES.filter((p) => !p.isSystem && p.id !== 'savings').map((p) => p.id),
       ...ctx.customParents.map((p) => p.id),
     ]);
     const out: SmartAddItem[] = [];
-    (parsed.items || []).forEach((it, idx) => {
+    (json.items || []).forEach((it, idx) => {
       const amount = Number(it.amount);
       if (!Number.isFinite(amount) || amount <= 0) return;
       const parentId = validParents.has(String(it.parentId)) ? String(it.parentId) : 'others';
       const subExists = cands.some((c) => c.parentId === parentId && c.subId === it.subId);
       const wantsNew = !subExists && Boolean((it.newNameBn || it.newNameEn || '').trim());
-      const acc = (['bkash', 'bank', 'cash'] as const).find((a) => a === it.account) || ctx.defaultAccount;
+      const acc =
+        (['bkash', 'bank', 'cash'] as const).find((a) => a === it.account) || ctx.defaultAccount;
       const date = /^\d{4}-\d{2}-\d{2}$/.test(String(it.date)) ? String(it.date) : getTodayISO();
       out.push({
         key: `ai${idx}_${Date.now()}`,
@@ -465,7 +425,7 @@ ${text}`;
   }
 }
 
-/** Local parse first; AI only if the key exists and local is unsure. */
+/** Local parse first; AI if local is unsure or has low confidence. Works on server with process.env.GEMINI_API_KEY. */
 export async function smartParse(
   text: string,
   ctx: SmartAddContext
@@ -473,7 +433,7 @@ export async function smartParse(
   const local = parseLocal(text, ctx);
   const key = getGeminiKey();
   const unsure = local.length === 0 || local.some((i) => i.confidence < 0.8);
-  if (key && unsure) {
+  if (unsure) {
     try {
       const ai = await parseWithGemini(text, ctx, key);
       if (ai.length) return { items: ai, usedAi: true };
