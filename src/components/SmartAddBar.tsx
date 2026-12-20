@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, KeyRound, Loader2, Send, Sparkles, X } from 'lucide-react';
+import { Check, Loader2, Send, Sparkles, X } from 'lucide-react';
 import {
   CashAccountId,
   CategoryGroupId,
@@ -14,9 +14,7 @@ import { PARENT_CATEGORIES, getSubCategoriesForParent, getTwoLevelCategoryDispla
 import { formatDigits, formatTaka } from '../utils/bengali';
 import {
   SmartAddItem,
-  getGeminiKey,
   learnMapping,
-  setGeminiKey,
   smartParse,
 } from '../utils/smartAdd';
 
@@ -66,9 +64,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
   const [items, setItems] = useState<SmartAddItem[] | null>(null);
   const [usedAi, setUsedAi] = useState(false);
   const [aiError, setAiError] = useState(false);
-  const [showKey, setShowKey] = useState(false);
-  const [keyInput, setKeyInput] = useState(getGeminiKey());
-  const [hasKey, setHasKey] = useState(Boolean(getGeminiKey()));
+  const [aiErrorMessage, setAiErrorMessage] = useState('');
 
   const parentOptions = useMemo(
     () => [
@@ -99,6 +95,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
     if (!t || loading) return;
     setLoading(true);
     setAiError(false);
+    setAiErrorMessage('');
     try {
       const res = await smartParse(t, {
         customCategories,
@@ -116,6 +113,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
         setItems(res.items);
         setUsedAi(res.usedAi);
         setAiError(Boolean(res.aiError));
+        setAiErrorMessage(res.aiErrorMessage || '');
       }
     } finally {
       setLoading(false);
@@ -194,16 +192,6 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
         />
         <button
           type="button"
-          onClick={() => setShowKey((v) => !v)}
-          aria-label="AI key"
-          className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full ${
-            hasKey ? 'text-emerald-600' : 'text-slate-400'
-          }`}
-        >
-          <KeyRound size={16} />
-        </button>
-        <button
-          type="button"
           onClick={() => void handleParse()}
           disabled={!text.trim() || loading}
           aria-label="Send"
@@ -212,37 +200,6 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
           {loading ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
         </button>
       </div>
-
-      {showKey && (
-        <div className="mt-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 text-xs space-y-2">
-          <p className="text-slate-600 dark:text-slate-300">
-            {isEn
-              ? 'Optional: paste your free Gemini API key (aistudio.google.com → Get API key) for smarter detection and new categories. It is saved only on this device and is not included in backups. Without a key, the offline detector is used.'
-              : 'ঐচ্ছিক: আরও স্মার্ট ডিটেকশন ও নতুন ক্যাটাগরির জন্য আপনার ফ্রি Gemini API key দিন (aistudio.google.com → Get API key)। এটি শুধু এই ডিভাইসে থাকে, ব্যাকআপে যায় না। key না দিলে অফলাইন ডিটেক্টর কাজ করবে।'}
-          </p>
-          <div className="flex gap-2">
-            <input
-              type="password"
-              value={keyInput}
-              onChange={(e) => setKeyInput(e.target.value)}
-              placeholder="AIza…"
-              className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent px-3 py-2 outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                setGeminiKey(keyInput);
-                setHasKey(Boolean(keyInput.trim()));
-                setShowKey(false);
-                onNotify(isEn ? 'Saved' : 'সেভ হয়েছে');
-              }}
-              className="px-3 rounded-xl bg-[#E2136E] text-white font-bold"
-            >
-              {isEn ? 'Save' : 'সেভ'}
-            </button>
-          </div>
-        </div>
-      )}
 
       {items && (
         <div className="mt-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 space-y-2">
@@ -263,9 +220,16 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
             </button>
           </div>
           {aiError && (
-            <p className="text-[11px] text-amber-600">
-              {isEn ? 'AI unavailable, used offline detection.' : 'AI পাওয়া যায়নি, অফলাইন ডিটেকশন ব্যবহার হয়েছে।'}
-            </p>
+            <div>
+              <p className="text-[11px] text-amber-600">
+                {isEn ? 'AI unavailable, used offline detection.' : 'AI পাওয়া যায়নি, অফলাইন ডিটেকশন ব্যবহার হয়েছে।'}
+              </p>
+              {aiErrorMessage && (
+                <p className="text-[10px] text-slate-400 dark:text-slate-500 break-words font-mono mt-0.5">
+                  {aiErrorMessage.slice(0, 120)}
+                </p>
+              )}
+            </div>
           )}
 
           {items.map((it) => {

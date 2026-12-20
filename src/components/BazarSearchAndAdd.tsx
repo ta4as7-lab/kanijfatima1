@@ -36,6 +36,7 @@ import {
   searchBazarCatalog,
 } from '../utils/bazarCatalog';
 import { getBazarNodeEmoji } from '../utils/emoji';
+import { BazarSmartAddCard, BazarSmartRow } from './BazarSmartAddCard';
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -101,6 +102,8 @@ interface BazarSearchBarProps {
   onQuickAddCandidate: (candidate: BazarSearchCandidate, qty: number) => void;
   onOpenCustomAdd: (prefillName?: string) => void;
   onToggleFavorite: (itemKey: string) => void;
+  /** When given, typing "kacha morich 250 gm" shows a Smart add preview that adds these rows. */
+  onSmartAdd?: (rows: BazarSmartRow[]) => void;
 }
 
 export const BazarSearchBar: React.FC<BazarSearchBarProps> = ({
@@ -113,9 +116,11 @@ export const BazarSearchBar: React.FC<BazarSearchBarProps> = ({
   onQuickAddCandidate,
   onOpenCustomAdd,
   onToggleFavorite,
+  onSmartAdd,
 }) => {
   const isEn = lang === 'en';
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [smartActive, setSmartActive] = useState(false);
   const [quickQtys, setQuickQtys] = useState<Record<string, string>>({});
   const [listening, setListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
@@ -285,6 +290,20 @@ export const BazarSearchBar: React.FC<BazarSearchBarProps> = ({
         {/* Instant Search Results Dropdown */}
         {dropdownOpen && query.trim().length > 0 && (
           <div className="mt-1.5 rounded-[18px] bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] shadow-xl overflow-hidden z-20">
+            {onSmartAdd && (
+              <BazarSmartAddCard
+                lang={lang}
+                query={query}
+                catalog={catalog}
+                bazarItemMeta={bazarItemMeta}
+                onActiveChange={setSmartActive}
+                onAddRows={(rows) => {
+                  onSmartAdd(rows);
+                  onQueryChange('');
+                  setDropdownOpen(false);
+                }}
+              />
+            )}
             <div className="flex items-center justify-between px-3.5 py-2 border-b border-[#ECECF1] dark:border-[#2A2536]">
               <span className="text-[11px] font-semibold text-[#7A8190] dark:text-slate-400 tabular-nums">
                 {searchResults.length > 0
@@ -305,6 +324,7 @@ export const BazarSearchBar: React.FC<BazarSearchBarProps> = ({
             </div>
 
             {searchResults.length === 0 ? (
+              smartActive ? null : (
               <div className="p-3.5">
                 <button
                   type="button"
@@ -322,6 +342,7 @@ export const BazarSearchBar: React.FC<BazarSearchBarProps> = ({
                   </span>
                 </button>
               </div>
+              )
             ) : (
               <div className="max-h-72 overflow-y-auto divide-y divide-[#ECECF1] dark:divide-[#2A2536]">
                 {searchResults.map((cand) => {

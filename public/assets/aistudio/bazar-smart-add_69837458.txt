@@ -1,0 +1,558 @@
+diff -ruN a/src/components/BazarSearchAndAdd.tsx b/src/components/BazarSearchAndAdd.tsx
+--- a/src/components/BazarSearchAndAdd.tsx	2026-12-20 15:08:17.087319547 +0000
++++ b/src/components/BazarSearchAndAdd.tsx	2026-12-20 15:09:58.946998939 +0000
+@@ -36,6 +36,7 @@
+   searchBazarCatalog,
+ } from '../utils/bazarCatalog';
+ import { getBazarNodeEmoji } from '../utils/emoji';
++import { BazarSmartAddCard, BazarSmartRow } from './BazarSmartAddCard';
+ 
+ interface SpeechRecognitionInstance {
+   lang: string;
+@@ -101,6 +102,8 @@
+   onQuickAddCandidate: (candidate: BazarSearchCandidate, qty: number) => void;
+   onOpenCustomAdd: (prefillName?: string) => void;
+   onToggleFavorite: (itemKey: string) => void;
++  /** When given, typing "kacha morich 250 gm" shows a Smart add preview that adds these rows. */
++  onSmartAdd?: (rows: BazarSmartRow[]) => void;
+ }
+ 
+ export const BazarSearchBar: React.FC<BazarSearchBarProps> = ({
+@@ -113,9 +116,11 @@
+   onQuickAddCandidate,
+   onOpenCustomAdd,
+   onToggleFavorite,
++  onSmartAdd,
+ }) => {
+   const isEn = lang === 'en';
+   const [dropdownOpen, setDropdownOpen] = useState(false);
++  const [smartActive, setSmartActive] = useState(false);
+   const [quickQtys, setQuickQtys] = useState<Record<string, string>>({});
+   const [listening, setListening] = useState(false);
+   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+@@ -285,6 +290,20 @@
+         {/* Instant Search Results Dropdown */}
+         {dropdownOpen && query.trim().length > 0 && (
+           <div className="mt-1.5 rounded-[18px] bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] shadow-xl overflow-hidden z-20">
++            {onSmartAdd && (
++              <BazarSmartAddCard
++                lang={lang}
++                query={query}
++                catalog={catalog}
++                bazarItemMeta={bazarItemMeta}
++                onActiveChange={setSmartActive}
++                onAddRows={(rows) => {
++                  onSmartAdd(rows);
++                  onQueryChange('');
++                  setDropdownOpen(false);
++                }}
++              />
++            )}
+             <div className="flex items-center justify-between px-3.5 py-2 border-b border-[#ECECF1] dark:border-[#2A2536]">
+               <span className="text-[11px] font-semibold text-[#7A8190] dark:text-slate-400 tabular-nums">
+                 {searchResults.length > 0
+@@ -305,6 +324,7 @@
+             </div>
+ 
+             {searchResults.length === 0 ? (
++              smartActive ? null : (
+               <div className="p-3.5">
+                 <button
+                   type="button"
+@@ -322,6 +342,7 @@
+                   </span>
+                 </button>
+               </div>
++              )
+             ) : (
+               <div className="max-h-72 overflow-y-auto divide-y divide-[#ECECF1] dark:divide-[#2A2536]">
+                 {searchResults.map((cand) => {
+diff -ruN a/src/components/BazarSmartAddCard.tsx b/src/components/BazarSmartAddCard.tsx
+--- a/src/components/BazarSmartAddCard.tsx	1970-01-01 00:00:00.000000000 +0000
++++ b/src/components/BazarSmartAddCard.tsx	2026-12-20 15:11:02.489031502 +0000
+@@ -0,0 +1,254 @@
++import React, { useEffect, useMemo, useState } from 'react';
++import { AlertTriangle, CheckCircle2, Plus, Sparkles, Trash2 } from 'lucide-react';
++import { BazarItemMeta, BazarUnit, Language } from '../types';
++import { formatTaka, parseNumericInput } from '../utils/bengali';
++import {
++  BAZAR_UNITS,
++  BazarSearchCandidate,
++  getBazarNodeName,
++  getBazarUnitLabel,
++  ResolvedBazarCatalog,
++  searchBazarCatalog,
++} from '../utils/bazarCatalog';
++import { BazarSmartLine, hasSmartIntent, parseBazarSmartInput } from '../utils/bazarSmartParser';
++import { getBazarNodeEmoji } from '../utils/emoji';
++
++export interface BazarSmartRow {
++  /** The matched catalog item, or null to add the typed name as a new custom item. */
++  candidate: BazarSearchCandidate | null;
++  name: string;
++  qty: number;
++  unit: BazarUnit;
++  price?: number;
++}
++
++interface BazarSmartAddCardProps {
++  lang: Language;
++  query: string;
++  catalog: ResolvedBazarCatalog;
++  bazarItemMeta: Record<string, BazarItemMeta>;
++  onAddRows: (rows: BazarSmartRow[]) => void;
++  /** Lets the search bar hide its "no match" shortcut while this card is showing. */
++  onActiveChange?: (active: boolean) => void;
++}
++
++interface RowOverride {
++  forName: string;
++  candKey?: string; // catalog item id or 'custom'
++  qty?: string;
++  unit?: BazarUnit;
++  price?: string;
++}
++
++const CUSTOM = 'custom';
++
++export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
++  lang,
++  query,
++  catalog,
++  bazarItemMeta,
++  onAddRows,
++  onActiveChange,
++}) => {
++  const isEn = lang === 'en';
++  const [overrides, setOverrides] = useState<Record<number, RowOverride>>({});
++  const [removed, setRemoved] = useState<Record<number, true>>({});
++
++  const lines: BazarSmartLine[] = useMemo(() => parseBazarSmartInput(query), [query]);
++  const active = hasSmartIntent(lines);
++
++  useEffect(() => {
++    onActiveChange?.(active);
++  }, [active, onActiveChange]);
++  useEffect(() => () => onActiveChange?.(false), [onActiveChange]);
++
++  useEffect(() => {
++    setRemoved({});
++  }, [query]);
++
++  // Up to 5 catalog matches for each typed name. Recently bought items come first; for equal
++  // scores the catalog's own order wins (it lists the most common item first, e.g. chicken eggs).
++  const options: BazarSearchCandidate[][] = useMemo(() => {
++    const order = new Map(catalog.l3.map((n, i) => [n.id, i]));
++    return lines.map((line) => {
++      const found = searchBazarCatalog(line.nameText, catalog, bazarItemMeta);
++      return [...found]
++        .sort((a, b) => {
++          const ar = bazarItemMeta[a.itemKey]?.lastBoughtAt ? 15 : 0;
++          const br = bazarItemMeta[b.itemKey]?.lastBoughtAt ? 15 : 0;
++          return (
++            b.score + br - (a.score + ar) ||
++            (order.get(a.itemKey) ?? 0) - (order.get(b.itemKey) ?? 0)
++          );
++        })
++        .slice(0, 5);
++    });
++  }, [lines, catalog, bazarItemMeta]);
++
++  if (!active) return null;
++
++  const patch = (index: number, change: Partial<RowOverride>) => {
++    const line = lines[index];
++    if (!line) return;
++    setOverrides((prev) => {
++      const cur = prev[index];
++      const keep = cur && cur.forName === line.nameText ? cur : { forName: line.nameText };
++      return { ...prev, [index]: { ...keep, ...change } };
++    });
++  };
++
++  const rows = lines.map((line, index) => {
++    const o = overrides[index] && overrides[index].forName === line.nameText ? overrides[index] : undefined;
++    const opts = options[index] || [];
++    let candidate: BazarSearchCandidate | null = opts[0] || null;
++    if (o?.candKey === CUSTOM) candidate = null;
++    else if (o?.candKey) candidate = opts.find((c) => c.itemKey === o.candKey) || candidate;
++
++    const meta = candidate ? bazarItemMeta[candidate.itemKey] : undefined;
++    const unit: BazarUnit = o?.unit ?? line.unit ?? meta?.lastUnit ?? candidate?.l3.defaultUnit ?? 'pcs';
++    const qtyText = o?.qty ?? String(line.qty ?? meta?.lastQty ?? 1);
++    const parsedQty = parseNumericInput(qtyText);
++    const qty = Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 0;
++    const priceText = o?.price ?? (line.price !== null ? String(line.price) : '');
++    const parsedPrice = priceText.trim() === '' ? NaN : parseNumericInput(priceText);
++    const price = Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : undefined;
++    const name = candidate ? getBazarNodeName(candidate.l3, lang) : line.nameText;
++    return { index, line, opts, candidate, unit, qtyText, qty, priceText, price, name };
++  });
++
++  const visibleRows = rows.filter((r) => !removed[r.index]);
++  const blocking = visibleRows.filter((r) => r.qty <= 0);
++  const canAdd = visibleRows.length > 0 && blocking.length === 0;
++
++  const handleAdd = () => {
++    if (!canAdd) return;
++    onAddRows(
++      visibleRows.map((r) => ({
++        candidate: r.candidate,
++        name: r.name,
++        qty: r.qty,
++        unit: r.unit,
++        price: r.price,
++      }))
++    );
++  };
++
++  return (
++    <div className="p-3 border-b border-[#ECECF1] dark:border-[#2A2536] bg-[#FDE7F1]/30 dark:bg-[#E2136E]/5 space-y-2">
++      <div className="flex items-center gap-1.5">
++        <Sparkles className="w-4 h-4 text-[#E2136E] dark:text-[#FF4D94]" />
++        <span className="text-xs font-extrabold text-[#1F2430] dark:text-[#F1EEF5]">
++          {isEn ? 'Smart add' : 'স্মার্ট যোগ'}
++        </span>
++        <span className="text-[11px] text-[#7A8190] dark:text-slate-400">
++          {isEn ? '· check, then add' : '· দেখে নিয়ে যোগ করুন'}
++        </span>
++      </div>
++
++      {visibleRows.map((r) => (
++        <div
++          key={r.index}
++          className="rounded-[14px] bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] p-2.5 space-y-2"
++        >
++          <div className="flex items-center gap-2 min-w-0">
++            <span className="text-base shrink-0" aria-hidden="true">
++              {r.candidate ? getBazarNodeEmoji(r.candidate.l3.l1Id, r.candidate.l3.l2Id, r.candidate.l3.id) : '🛒'}
++            </span>
++            <select
++              value={r.candidate ? r.candidate.itemKey : CUSTOM}
++              onChange={(e) => patch(r.index, { candKey: e.target.value })}
++              aria-label={isEn ? 'Matched item' : 'মিলে যাওয়া আইটেম'}
++              className="flex-1 min-w-0 min-h-[38px] rounded-[10px] border border-[#ECECF1] dark:border-[#2A2536] bg-[#F6F6F8] dark:bg-[#121018] px-2 text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5] truncate"
++            >
++              {r.opts.map((c) => (
++                <option key={c.itemKey} value={c.itemKey}>
++                  {getBazarNodeName(c.l3, lang)} — {isEn ? c.l2?.nameEn : c.l2?.nameBn}
++                </option>
++              ))}
++              <option value={CUSTOM}>
++                {isEn ? `New item: ${r.line.nameText}` : `নতুন আইটেম: ${r.line.nameText}`}
++              </option>
++            </select>
++            <button
++              type="button"
++              onClick={() => setRemoved((prev) => ({ ...prev, [r.index]: true }))}
++              aria-label={isEn ? 'Remove' : 'বাদ দিন'}
++              className="min-h-[38px] min-w-[34px] flex items-center justify-center text-[#9AA1AF] hover:text-red-500"
++            >
++              <Trash2 className="w-4 h-4" />
++            </button>
++          </div>
++
++          <div className="flex items-center gap-1.5">
++            <input
++              type="text"
++              inputMode="decimal"
++              value={r.qtyText}
++              onChange={(e) => patch(r.index, { qty: e.target.value })}
++              aria-label={isEn ? 'Quantity' : 'পরিমাণ'}
++              className="w-16 min-h-[38px] px-2 rounded-[10px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-sm text-center font-bold text-[#1F2430] dark:text-[#F1EEF5] tabular-nums"
++            />
++            <select
++              value={r.unit}
++              onChange={(e) => patch(r.index, { unit: e.target.value as BazarUnit })}
++              aria-label={isEn ? 'Unit' : 'একক'}
++              className="min-h-[38px] rounded-[10px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] px-1.5 text-xs font-semibold text-[#1F2430] dark:text-[#F1EEF5]"
++            >
++              {BAZAR_UNITS.map((u) => (
++                <option key={u.id} value={u.id}>
++                  {getBazarUnitLabel(u.id, lang)}
++                </option>
++              ))}
++            </select>
++            <div className="relative flex-1 min-w-0">
++              <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs font-bold text-[#E2136E] dark:text-[#FF4D94]">৳</span>
++              <input
++                type="text"
++                inputMode="decimal"
++                value={r.priceText}
++                onChange={(e) => patch(r.index, { price: e.target.value })}
++                placeholder={isEn ? 'Price (optional)' : 'দাম (ঐচ্ছিক)'}
++                aria-label={isEn ? 'Estimated price' : 'আনুমানিক দাম'}
++                className="w-full min-h-[38px] pl-6 pr-2 rounded-[10px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] text-sm text-[#1F2430] dark:text-[#F1EEF5] tabular-nums"
++              />
++            </div>
++          </div>
++
++          <div className="text-[11px] font-semibold">
++            {r.qty <= 0 ? (
++              <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
++                <AlertTriangle className="w-3.5 h-3.5" />
++                {isEn ? 'Enter the quantity' : 'পরিমাণ দিন'}
++              </span>
++            ) : r.candidate ? (
++              <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
++                <CheckCircle2 className="w-3.5 h-3.5" />
++                {isEn ? 'Found in catalog' : 'ক্যাটালগে পাওয়া গেছে'}
++              </span>
++            ) : (
++              <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
++                <AlertTriangle className="w-3.5 h-3.5" />
++                {isEn ? 'Not in catalog — will be added as a new item' : 'ক্যাটালগে নেই — নতুন আইটেম হিসেবে যোগ হবে'}
++              </span>
++            )}
++            {r.price ? <span className="ml-2 text-[#7A8190]">{formatTaka(r.price, { lang })}</span> : null}
++          </div>
++        </div>
++      ))}
++
++      {visibleRows.length > 0 && (
++        <button
++          type="button"
++          onClick={handleAdd}
++          disabled={!canAdd}
++          className="w-full min-h-[46px] rounded-[14px] bg-gradient-to-r from-[#E2136E] to-[#FF4D94] text-white text-sm font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
++        >
++          <Plus className="w-4 h-4" />
++          {isEn
++            ? `Add ${visibleRows.length} ${visibleRows.length === 1 ? 'item' : 'items'} to list`
++            : `${visibleRows.length}টি আইটেম লিস্টে যোগ করুন`}
++        </button>
++      )}
++    </div>
++  );
++};
+diff -ruN a/src/components/BazarView.tsx b/src/components/BazarView.tsx
+--- a/src/components/BazarView.tsx	2026-12-20 15:08:17.087257739 +0000
++++ b/src/components/BazarView.tsx	2026-12-20 15:09:58.947908463 +0000
+@@ -52,6 +52,7 @@
+   BazarSearchCandidate,
+   formatAccumulatedQty,
+   getBazarNodeName,
++  convertBazarQty,
+   getBazarUnitLabel,
+   makeBazarItemKey,
+   matchesBazarQuery,
+@@ -63,6 +64,7 @@
+   BazarSearchBar,
+   HighlightedText,
+ } from './BazarSearchAndAdd';
++import { BazarSmartRow } from './BazarSmartAddCard';
+ import {
+   BazarBudgetModal,
+   BazarDeleteTripConfirmModal,
+@@ -736,6 +738,45 @@
+     });
+   };
+ 
++  // Smart add: rows come from text like "kacha morich 250 gm" after the user has checked the preview.
++  const handleSmartAddRows = (rows: BazarSmartRow[]) => {
++    const customL2 =
++      catalog.l2.find((n) => n.l1Id === 'others')?.id ?? 'other_general';
++    for (const row of rows) {
++      const qty = Math.round(row.qty * 1000) / 1000;
++      if (row.candidate) {
++        const cand = row.candidate;
++        const meta = data.bazarItemMeta?.[cand.itemKey];
++        let estPrice = row.price;
++        if (estPrice === undefined && meta?.lastPricePerUnit && meta.lastPricePerUnit > 0 && meta.lastUnit) {
++          const inMetaUnit = convertBazarQty(qty, row.unit, meta.lastUnit);
++          if (inMetaUnit !== null) estPrice = Math.round(meta.lastPricePerUnit * inMetaUnit);
++        }
++        onAddItem({
++          catalogId: cand.l3.id,
++          l1Id: cand.l3.l1Id,
++          l2Id: cand.l3.l2Id,
++          name: getBazarNodeName(cand.l3, lang),
++          nameBn: cand.l3.nameBn,
++          nameEn: cand.l3.nameEn,
++          plannedQty: qty,
++          unit: row.unit,
++          estimatedPrice: estPrice,
++          shopName: meta?.lastShop || undefined,
++        });
++      } else {
++        onAddItem({
++          l1Id: 'others',
++          l2Id: customL2,
++          name: row.name,
++          plannedQty: qty,
++          unit: row.unit,
++          estimatedPrice: row.price,
++        });
++      }
++    }
++  };
++
+   const getLastPurchaseForItem = (item: BazarListItem): BazarPurchaseRecord | undefined => {
+     const key = makeBazarItemKey(item);
+     return [...(data.bazarPurchaseLog || [])]
+@@ -835,6 +876,7 @@
+           setAddModalState({ open: true, editItem: null, prefillName: prefill })
+         }
+         onToggleFavorite={onToggleFavorite}
++        onSmartAdd={handleSmartAddRows}
+       />
+ 
+       {/* ===================================================================== */}
+diff -ruN a/src/utils/bazarSmartParser.ts b/src/utils/bazarSmartParser.ts
+--- a/src/utils/bazarSmartParser.ts	1970-01-01 00:00:00.000000000 +0000
++++ b/src/utils/bazarSmartParser.ts	2026-12-20 15:08:40.355243075 +0000
+@@ -0,0 +1,154 @@
++import { BazarUnit } from '../types';
++
++/**
++ * Parses free text for the Bazar list, e.g. "kacha morich 250 gm", "আলু ২ কেজি ৮০ টাকা",
++ * "dim 1 dozen, piyaj 2 kg". It only splits the text into a name, a quantity, a unit and an
++ * optional price; matching the name to the catalog is done by the caller.
++ */
++
++export interface BazarSmartLine {
++  raw: string;
++  nameText: string;
++  qty: number | null;
++  unit: BazarUnit | null;
++  price: number | null;
++}
++
++const BN_DIGITS = '০১২৩৪৫৬৭৮৯';
++
++function toAsciiDigits(input: string): string {
++  return input.replace(/[০-৯]/g, (d) => String(BN_DIGITS.indexOf(d)));
++}
++
++const UNIT_WORDS: Record<string, BazarUnit> = {
++  g: 'g', gm: 'g', gms: 'g', gram: 'g', grams: 'g', 'গ্রাম': 'g', 'গ্রা': 'g', 'গ্রাঃ': 'g',
++  kg: 'kg', kgs: 'kg', kilo: 'kg', kilogram: 'kg', 'কেজি': 'kg', 'কিলো': 'kg', 'কিলোগ্রাম': 'kg',
++  l: 'l', ltr: 'l', liter: 'l', litre: 'l', liters: 'l', litres: 'l', 'লিটার': 'l', 'লি': 'l',
++  ml: 'ml', 'মিলি': 'ml', 'মিলিলিটার': 'ml',
++  pcs: 'pcs', pc: 'pcs', piece: 'pcs', pieces: 'pcs', 'পিস': 'pcs', 'টি': 'pcs', 'টা': 'pcs',
++  hali: 'hali', 'হালি': 'hali',
++  dozen: 'dozen', doz: 'dozen', 'ডজন': 'dozen',
++  packet: 'packet', pkt: 'packet', packets: 'packet', 'প্যাকেট': 'packet', 'পাকেট': 'packet',
++  bundle: 'bundle', bdl: 'bundle', 'আঁটি': 'bundle', 'আটি': 'bundle', 'বান্ডিল': 'bundle',
++};
++
++const CURRENCY_WORDS = new Set(['tk', 'taka', 'bdt', 'টাকা', '৳', '/-']);
++
++// Bengali number words and fractions that are commonly spoken: "আধা কেজি", "দেড় কেজি", "এক কেজি".
++const WORD_NUMBERS: Record<string, number> = {
++  'আধা': 0.5, 'আধ': 0.5, 'অর্ধ': 0.5, 'দেড়': 1.5, 'দেড': 1.5, 'আড়াই': 2.5, 'সোয়া': 1.25,
++  'এক': 1, 'দুই': 2, 'দু': 2, 'তিন': 3, 'চার': 4, 'পাঁচ': 5, 'ছয়': 6, 'সাত': 7, 'আট': 8, 'নয়': 9, 'দশ': 10,
++  half: 0.5, one: 1, two: 2, three: 3, four: 4, five: 5,
++};
++
++const NUMBER_RE = /^(\d+(?:\.\d+)?)$/;
++
++function unitOf(word: string | undefined): BazarUnit | null {
++  if (!word) return null;
++  const w = word.toLowerCase().replace(/[.,]+$/g, '');
++  return UNIT_WORDS[w] ?? null;
++}
++
++function splitLines(input: string): string[] {
++  const normalized = toAsciiDigits(input).replace(/(\d),(?=\d{3}(?:\D|$))/g, '$1');
++  return normalized
++    .split(/\n|;|\||(?<!\d),|,(?!\d)/)
++    .map((s) => s.trim())
++    .filter(Boolean);
++}
++
++function parseLine(line: string): BazarSmartLine {
++  // "250gm" -> "250 gm", "৳30" -> "৳ 30", "30tk" -> "30 tk"
++  const spaced = line
++    .replace(/৳/g, ' ৳ ')
++    .replace(/(\d)(?=[A-Za-z\u0980-\u09FF])/g, '$1 ')
++    .replace(/\s+/g, ' ')
++    .trim();
++  const tokens = spaced.split(' ').filter(Boolean);
++
++  let qty: number | null = null;
++  let unit: BazarUnit | null = null;
++  let price: number | null = null;
++  const used = new Set<number>();
++
++  // 1) Price: a number with a currency word after it, or after a ৳ sign.
++  for (let i = 0; i < tokens.length; i++) {
++    const t = tokens[i];
++    if (!NUMBER_RE.test(t)) continue;
++    const next = (tokens[i + 1] || '').toLowerCase();
++    const prev = tokens[i - 1] || '';
++    if (CURRENCY_WORDS.has(next)) {
++      price = Number(t);
++      used.add(i);
++      used.add(i + 1);
++    } else if (prev === '৳') {
++      price = Number(t);
++      used.add(i);
++      used.add(i - 1);
++    }
++  }
++  tokens.forEach((t, i) => {
++    if (CURRENCY_WORDS.has(t.toLowerCase())) used.add(i);
++  });
++
++  // 2) Quantity with a unit: "250 gm", "আধা কেজি", "এক পোয়া".
++  for (let i = 0; i < tokens.length && qty === null; i++) {
++    if (used.has(i)) continue;
++    const t = tokens[i];
++    const num = NUMBER_RE.test(t) ? Number(t) : WORD_NUMBERS[t.toLowerCase()];
++    if (num === undefined) continue;
++    const next = tokens[i + 1];
++    if (next === 'পোয়া') {
++      qty = num * 250;
++      unit = 'g';
++      used.add(i);
++      used.add(i + 1);
++      break;
++    }
++    const u = unitOf(next);
++    if (u && !used.has(i + 1)) {
++      qty = num;
++      unit = u;
++      used.add(i);
++      used.add(i + 1);
++    }
++  }
++
++  // 3) A lone number: the quantity if none yet, otherwise the price ("kacha morich 250 gm 30").
++  for (let i = 0; i < tokens.length; i++) {
++    if (used.has(i) || !NUMBER_RE.test(tokens[i])) continue;
++    if (qty === null) {
++      qty = Number(tokens[i]);
++      used.add(i);
++    } else if (price === null) {
++      price = Number(tokens[i]);
++      used.add(i);
++    }
++  }
++
++  const nameText = tokens
++    .filter((_, i) => !used.has(i))
++    .join(' ')
++    .replace(/^[\s,.\-:]+|[\s,.\-:]+$/g, '')
++    .trim();
++
++  return {
++    raw: line,
++    nameText,
++    qty: qty !== null ? Math.round(qty * 1000) / 1000 : null,
++    unit,
++    price,
++  };
++}
++
++export function parseBazarSmartInput(input: string): BazarSmartLine[] {
++  if (!input || !input.trim()) return [];
++  return splitLines(input)
++    .map(parseLine)
++    .filter((l) => l.nameText.length > 0);
++}
++
++/** True when the text carries a quantity, unit or price, or lists several items. */
++export function hasSmartIntent(lines: BazarSmartLine[]): boolean {
++  return lines.length > 1 || lines.some((l) => l.qty !== null || l.unit !== null || l.price !== null);
++}

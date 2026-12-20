@@ -36,25 +36,7 @@ export interface SmartAddContext {
   defaultAccount: CashAccountId;
 }
 
-const GEMINI_KEY_STORAGE = 'hisab_smart_add_gemini_key';
 const LEARN_STORAGE = 'hisab_smart_add_learned';
-
-export function getGeminiKey(): string {
-  try {
-    return localStorage.getItem(GEMINI_KEY_STORAGE) || '';
-  } catch {
-    return '';
-  }
-}
-
-export function setGeminiKey(key: string): void {
-  try {
-    if (key.trim()) localStorage.setItem(GEMINI_KEY_STORAGE, key.trim());
-    else localStorage.removeItem(GEMINI_KEY_STORAGE);
-  } catch {
-    /* ignore */
-  }
-}
 
 type Learned = Record<string, { parentId: string; subId: string }>;
 
@@ -344,8 +326,7 @@ interface AiRawItem {
 
 export async function parseWithGemini(
   text: string,
-  ctx: SmartAddContext,
-  apiKey?: string
+  ctx: SmartAddContext
 ): Promise<SmartAddItem[]> {
   const cands = buildCandidates(ctx);
   const parentList = [
@@ -364,28 +345,34 @@ export async function parseWithGemini(
     return `${c.parentId}/${c.subId} = ${def?.nameEn || c.subId} / ${def?.nameBn || ''}`;
   });
 
-  const effectiveKey = apiKey || getGeminiKey() || undefined;
-
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 15000);
+  const timer = setTimeout(() => ctrl.abort(), 20000);
   try {
-    const res = await fetch('/api/smart-add/parse', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text,
-        parentList,
-        subList,
-        defaultAccount: ctx.defaultAccount,
-        todayIso: getTodayISO(),
-        apiKey: effectiveKey,
-      }),
-      signal: ctrl.signal,
-    });
+    let res: Response;
+    try {
+      res = await fetch('/api/smart-add/parse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          parentList,
+          subList,
+          defaultAccount: ctx.defaultAccount,
+          todayIso: getTodayISO(),
+        }),
+        signal: ctrl.signal,
+      });
+    } catch {
+      throw new Error('Network/timeout');
+    }
 
     if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData?.error || `Server Gemini error: ${res.status}`);
+      const json = await res.json().catch(() => null);
+      const errMsg =
+        typeof json?.error === 'string'
+          ? json.error
+          : json?.error?.message || '';
+      throw new Error(`HTTP ${res.status}: ${errMsg}`);
     }
 
     const json = (await res.json()) as { items?: AiRawItem[] };
@@ -425,20 +412,29 @@ export async function parseWithGemini(
   }
 }
 
-/** Local parse first; AI if local is unsure or has low confidence. Works on server with process.env.GEMINI_API_KEY. */
+/** Local parse first; AI via server route if local is unsure or has low confidence. */
 export async function smartParse(
   text: string,
   ctx: SmartAddContext
-): Promise<{ items: SmartAddItem[]; usedAi: boolean; aiError?: boolean }> {
+): Promise<{
+  items: SmartAddItem[];
+  usedAi: boolean;
+  aiError?: boolean;
+  aiErrorMessage?: string;
+}> {
   const local = parseLocal(text, ctx);
-  const key = getGeminiKey();
   const unsure = local.length === 0 || local.some((i) => i.confidence < 0.8);
   if (unsure) {
     try {
-      const ai = await parseWithGemini(text, ctx, key);
+      const ai = await parseWithGemini(text, ctx);
       if (ai.length) return { items: ai, usedAi: true };
-    } catch {
-      return { items: local, usedAi: false, aiError: true };
+    } catch (err: unknown) {
+      return {
+        items: local,
+        usedAi: false,
+        aiError: true,
+        aiErrorMessage: err instanceof Error ? err.message : String(err),
+      };
     }
   }
   return { items: local, usedAi: false };

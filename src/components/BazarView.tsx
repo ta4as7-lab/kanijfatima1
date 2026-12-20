@@ -50,6 +50,7 @@ import {
 } from '../utils/bengali';
 import {
   BazarSearchCandidate,
+  convertBazarQty,
   formatAccumulatedQty,
   getBazarNodeName,
   getBazarUnitLabel,
@@ -63,6 +64,7 @@ import {
   BazarSearchBar,
   HighlightedText,
 } from './BazarSearchAndAdd';
+import { BazarSmartRow } from './BazarSmartAddCard';
 import {
   BazarBudgetModal,
   BazarDeleteTripConfirmModal,
@@ -736,6 +738,45 @@ export const BazarView: React.FC<BazarViewProps> = ({
     });
   };
 
+  // Smart add: rows come from text like "kacha morich 250 gm" after the user has checked the preview.
+  const handleSmartAddRows = (rows: BazarSmartRow[]) => {
+    const customL2 =
+      catalog.l2.find((n) => n.l1Id === 'others')?.id ?? 'other_general';
+    for (const row of rows) {
+      const qty = Math.round(row.qty * 1000) / 1000;
+      if (row.candidate) {
+        const cand = row.candidate;
+        const meta = data.bazarItemMeta?.[cand.itemKey];
+        let estPrice = row.price;
+        if (estPrice === undefined && meta?.lastPricePerUnit && meta.lastPricePerUnit > 0 && meta.lastUnit) {
+          const inMetaUnit = convertBazarQty(qty, row.unit, meta.lastUnit);
+          if (inMetaUnit !== null) estPrice = Math.round(meta.lastPricePerUnit * inMetaUnit);
+        }
+        onAddItem({
+          catalogId: cand.l3.id,
+          l1Id: cand.l3.l1Id,
+          l2Id: cand.l3.l2Id,
+          name: getBazarNodeName(cand.l3, lang),
+          nameBn: cand.l3.nameBn,
+          nameEn: cand.l3.nameEn,
+          plannedQty: qty,
+          unit: row.unit,
+          estimatedPrice: estPrice,
+          shopName: meta?.lastShop || undefined,
+        });
+      } else {
+        onAddItem({
+          l1Id: 'others',
+          l2Id: customL2,
+          name: row.name,
+          plannedQty: qty,
+          unit: row.unit,
+          estimatedPrice: row.price,
+        });
+      }
+    }
+  };
+
   const getLastPurchaseForItem = (item: BazarListItem): BazarPurchaseRecord | undefined => {
     const key = makeBazarItemKey(item);
     return [...(data.bazarPurchaseLog || [])]
@@ -835,6 +876,7 @@ export const BazarView: React.FC<BazarViewProps> = ({
           setAddModalState({ open: true, editItem: null, prefillName: prefill })
         }
         onToggleFavorite={onToggleFavorite}
+        onSmartAdd={handleSmartAddRows}
       />
 
       {/* ===================================================================== */}

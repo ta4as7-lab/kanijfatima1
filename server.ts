@@ -321,13 +321,13 @@ async function startServer(): Promise<void> {
     applyApiCors(req, res);
 
     try {
-      const { text, parentList, subList, defaultAccount, todayIso, apiKey } = req.body || {};
+      const { text, parentList, subList, defaultAccount, todayIso } = req.body || {};
       if (!text || typeof text !== 'string' || !text.trim()) {
         res.status(400).json({ error: 'Text prompt is required' });
         return;
       }
 
-      const key = (typeof apiKey === 'string' && apiKey.trim()) || process.env.GEMINI_API_KEY?.trim();
+      const key = process.env.GEMINI_API_KEY?.trim();
       if (!key) {
         res.status(503).json({ error: 'Gemini API key is not configured on the server' });
         return;
@@ -364,51 +364,98 @@ ${Array.isArray(subList) ? subList.join('\n') : ''}
 TEXT:
 ${text}`;
 
-      let interaction;
-      try {
-        interaction = await ai.interactions.create({
-          model: 'gemini-3.5-flash-lite',
-          input: prompt,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'object',
-              properties: {
-                items: {
-                  type: 'array',
-                  items: {
+      const getStatusCode = (err: unknown): number | null => {
+        if (!err || typeof err !== 'object') return null;
+        const e = err as { status?: unknown; code?: unknown; message?: unknown };
+        if (typeof e.status === 'number') return e.status;
+        if (typeof e.code === 'number' && e.code >= 400 && e.code < 600) return e.code;
+        if (typeof e.message === 'string') {
+          const m = e.message.match(/\b(400|403|404|429|500|503)\b/);
+          if (m) return Number(m[1]);
+        }
+        return null;
+      };
+
+      const sanitizeMsg = (msg: string): string =>
+        msg.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]').slice(0, 200);
+
+      const models = ['gemini-3.5-flash-lite', 'gemini-helium'] as const;
+      let interaction: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
+      let lastErr: unknown = null;
+
+      for (const model of models) {
+        const useSchema = model === 'gemini-3.5-flash-lite';
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          const callPromise = ai.interactions.create({
+            model,
+            input: prompt,
+            response_format: useSchema
+              ? {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: {
                     type: 'object',
                     properties: {
-                      amount: { type: 'number' },
-                      parentId: { type: 'string' },
-                      subId: { type: 'string' },
-                      newNameBn: { type: 'string' },
-                      newNameEn: { type: 'string' },
-                      emoji: { type: 'string' },
-                      account: { type: 'string' },
-                      date: { type: 'string' },
-                      note: { type: 'string' },
+                      items: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            amount: { type: 'number' },
+                            parentId: { type: 'string' },
+                            subId: { type: 'string' },
+                            newNameBn: { type: 'string' },
+                            newNameEn: { type: 'string' },
+                            emoji: { type: 'string' },
+                            account: { type: 'string' },
+                            date: { type: 'string' },
+                            note: { type: 'string' },
+                          },
+                          required: ['amount', 'parentId'],
+                        },
+                      },
                     },
-                    required: ['amount', 'parentId'],
+                    required: ['items'],
                   },
+                }
+              : {
+                  type: 'text',
+                  mime_type: 'application/json',
                 },
-              },
-              required: ['items'],
-            },
-          },
-          store: false,
-        });
-      } catch {
-        interaction = await ai.interactions.create({
-          model: 'gemini-helium',
-          input: prompt,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-          },
-          store: false,
-        });
+            store: false,
+          });
+          const timeoutPromise = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Network/timeout')), 20_000);
+          });
+          interaction = await Promise.race([callPromise, timeoutPromise]);
+          break;
+        } catch (err) {
+          lastErr = err;
+          const status = getStatusCode(err);
+          if (status === 400 || status === 403) {
+            res.status(status).json({
+              error: sanitizeMsg(err instanceof Error ? err.message : 'Request rejected'),
+            });
+            return;
+          }
+          // Retry next model only on 404, 429, 500, 503 or network/timeout errors
+          if (status !== null && ![404, 429, 500, 503].includes(status)) {
+            res.status(status).json({
+              error: sanitizeMsg(err instanceof Error ? err.message : 'AI parsing failed'),
+            });
+            return;
+          }
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+
+      if (!interaction || !('output_text' in interaction)) {
+        const status = getStatusCode(lastErr) ?? 503;
+        const msg = lastErr instanceof Error ? lastErr.message : 'AI parsing failed';
+        res.status(status).json({ error: sanitizeMsg(msg) });
+        return;
       }
 
       const raw = interaction.output_text?.trim() || '';
@@ -420,9 +467,10 @@ ${text}`;
 
       res.status(200).json({ items: parsed?.items || [] });
     } catch (err) {
-      console.error('[/api/smart-add/parse] error:', err);
+      const msg = err instanceof Error ? err.message : 'AI parsing failed';
+      console.error('[/api/smart-add/parse] error:', msg.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]'));
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'AI parsing failed',
+        error: msg.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]').slice(0, 200),
       });
     }
   });
