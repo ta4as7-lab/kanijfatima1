@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Loader2, Plus, Send, Sparkles, Trash2, X } from 'lucide-react';
 import { BazarUnit, Language } from '../types';
 import { BAZAR_UNITS, getBazarUnitLabel } from '../utils/bazarCatalog';
+import { hasAnyAiKey } from '../utils/aiClient';
 import {
   BazarSmartItem,
+  parseBazarLocal,
   smartParseBazar,
 } from '../utils/bazarSmartAdd';
 
@@ -27,42 +29,102 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
   const [usedAi, setUsedAi] = useState(false);
   const [aiError, setAiError] = useState(false);
   const [aiErrorMessage, setAiErrorMessage] = useState('');
+  const [aiImproving, setAiImproving] = useState(false);
+  const parseSeqRef = useRef(0);
+  const editedIndicesRef = useRef<Set<number>>(new Set());
+  const removedIndicesRef = useRef<Set<number>>(new Set());
 
   const handleParse = async () => {
     const t = text.trim();
-    if (!t || loading) return;
-    setLoading(true);
+    if (!t) return;
+    const seq = ++parseSeqRef.current;
+    editedIndicesRef.current = new Set();
+    removedIndicesRef.current = new Set();
     setAiError(false);
     setAiErrorMessage('');
+    setUsedAi(false);
+
+    const local = parseBazarLocal(t);
+    const shouldRunAi = hasAnyAiKey();
+
+    if (local.length > 0) {
+      setItems(local);
+      setLoading(false);
+    } else if (!shouldRunAi) {
+      setLoading(false);
+      setAiImproving(false);
+      onNotify?.(
+        isEn
+          ? 'No items found. Example: alu 2 kg, dim 1 dozen'
+          : 'কোনো আইটেম পাওয়া যায়নি। উদাহরণ: আলু ২ কেজি, ডিম ১ ডজন'
+      );
+      return;
+    } else {
+      setLoading(true);
+    }
+
+    if (!shouldRunAi) {
+      setAiImproving(false);
+      return;
+    }
+
+    setAiImproving(true);
     try {
       const res = await smartParseBazar(t);
-      if (!res.items.length) {
+      if (seq !== parseSeqRef.current) return;
+      if (res.usedAi && res.items.length > 0) {
+        let updatedAny = false;
+        setItems((prev) => {
+          if (!prev || prev.length === 0) {
+            updatedAny = true;
+            return res.items;
+          }
+          const next = [...prev];
+          for (let i = 0; i < res.items.length; i++) {
+            if (removedIndicesRef.current.has(i) || editedIndicesRef.current.has(i)) continue;
+            if (i < local.length && i < next.length) {
+              next[i] = res.items[i];
+              updatedAny = true;
+            } else if (editedIndicesRef.current.size === 0 && removedIndicesRef.current.size === 0) {
+              next.push(res.items[i]);
+              updatedAny = true;
+            }
+          }
+          return next;
+        });
+        if (updatedAny) setUsedAi(true);
+      } else if (res.aiError) {
+        setAiError(true);
+        setAiErrorMessage(res.aiErrorMessage || '');
+      } else if (!local.length) {
         onNotify?.(
           isEn
             ? 'No items found. Example: alu 2 kg, dim 1 dozen'
             : 'কোনো আইটেম পাওয়া যায়নি। উদাহরণ: আলু ২ কেজি, ডিম ১ ডজন'
         );
-      } else {
-        setItems(res.items);
-        setUsedAi(res.usedAi);
-        setAiError(Boolean(res.aiError));
-        setAiErrorMessage(res.aiErrorMessage || '');
       }
     } finally {
-      setLoading(false);
+      if (seq === parseSeqRef.current) {
+        setLoading(false);
+        setAiImproving(false);
+      }
     }
   };
 
   const patchItem = (index: number, patch: Partial<BazarSmartItem>) => {
+    editedIndicesRef.current.add(index);
     setItems((prev) => (prev ? prev.map((it, i) => (i === index ? { ...it, ...patch } : it)) : prev));
   };
 
   const removeItem = (index: number) => {
+    removedIndicesRef.current.add(index);
     setItems((prev) => (prev ? prev.filter((_, i) => i !== index) : prev));
   };
 
   const handleAddAll = () => {
     if (!items || !items.length) return;
+    parseSeqRef.current += 1;
+    setAiImproving(false);
     if (onAddItems) {
       onAddItems(items);
     } else if (onAddRows) {
@@ -105,15 +167,25 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
       {items && (
         <div className="mt-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 space-y-2">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-bold text-slate-700 dark:text-slate-200">
-              {isEn ? 'Check & add to list' : 'দেখে নিয়ে লিস্টে যোগ করুন'}
-              <span className="ml-2 font-normal text-slate-400">
+            <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center flex-wrap gap-x-2 gap-y-0.5">
+              <span>{isEn ? 'Check & add to list' : 'দেখে নিয়ে লিস্টে যোগ করুন'}</span>
+              <span className="font-normal text-slate-400">
                 {usedAi ? 'AI' : isEn ? 'Offline' : 'অফলাইন'}
               </span>
+              {aiImproving && (
+                <span className="inline-flex items-center gap-1 font-normal text-[11px] text-[#E2136E] dark:text-[#FF4D94]">
+                  <Loader2 size={11} className="animate-spin" />
+                  {isEn ? 'AI is improving this…' : 'AI উন্নত করছে…'}
+                </span>
+              )}
             </span>
             <button
               type="button"
-              onClick={() => setItems(null)}
+              onClick={() => {
+                parseSeqRef.current += 1;
+                setAiImproving(false);
+                setItems(null);
+              }}
               aria-label="Close"
               className="min-h-[32px] min-w-[32px] flex items-center justify-center text-slate-400"
             >

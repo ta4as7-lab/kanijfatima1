@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Check, KeyRound, Loader2, Send, Sparkles, X } from 'lucide-react';
 import {
   BazarItemMeta,
@@ -31,6 +31,8 @@ import { normalizeSmartText } from '../utils/smartEntry';
 import {
   UniversalIntent,
   UniversalSmartItem,
+  needsUniversalAi,
+  parseUniversalLocal,
   remapItemIntent,
   smartParseUniversal,
 } from '../utils/universalSmartAdd';
@@ -177,10 +179,15 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
   const [usedAi, setUsedAi] = useState(false);
   const [aiError, setAiError] = useState(false);
   const [aiErrorMessage, setAiErrorMessage] = useState('');
+  const [aiImproving, setAiImproving] = useState(false);
   const [showKeyPanel, setShowKeyPanel] = useState(false);
   const [hasKey, setHasKey] = useState<boolean>(() => hasAnyAiKey());
   const [geminiDraft, setGeminiDraft] = useState<string>(() => getAiKey('gemini'));
   const [groqDraft, setGroqDraft] = useState<string>(() => getAiKey('groq'));
+  const parseSeqRef = useRef(0);
+  const editedIndicesRef = useRef<Set<number>>(new Set());
+  const removedIndicesRef = useRef<Set<number>>(new Set());
+  const initialKeysRef = useRef<string[]>([]);
 
   const parentOptions = useMemo(
     () => [
@@ -230,46 +237,125 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
 
   const handleParse = async () => {
     const t = text.trim();
-    if (!t || loading) return;
-    setLoading(true);
+    if (!t) return;
+    const seq = ++parseSeqRef.current;
+    editedIndicesRef.current = new Set();
+    removedIndicesRef.current = new Set();
     setAiError(false);
     setAiErrorMessage('');
+    setUsedAi(false);
+
+    const ctx = {
+      customCategories,
+      customParents: customParentCategories,
+      expenses,
+      defaultAccount,
+      friends,
+      bazarCatalog,
+      bazarItemMeta,
+      bazarActiveList,
+    };
+
+    // 1) Show offline detection immediately so the user never waits
+    const local = parseUniversalLocal(t, ctx);
+    initialKeysRef.current = local.map((it) => it.key);
+    const shouldRunAi = hasAnyAiKey() && needsUniversalAi(local);
+
+    if (local.length > 0) {
+      setItems(local);
+      setLoading(false);
+    } else if (!shouldRunAi) {
+      setLoading(false);
+      setAiImproving(false);
+      onNotify(
+        isEn
+          ? 'Nothing detected. Example: coffee 10, tomato 2 kg 120'
+          : 'কিছু শনাক্ত হয়নি। উদাহরণ: চা ১০, টমেটো ২ কেজি ১২০'
+      );
+      return;
+    } else {
+      setLoading(true);
+    }
+
+    if (!shouldRunAi) {
+      setAiImproving(false);
+      return;
+    }
+
+    // 2) Run AI enhancement in the background; never block or overwrite edited items
+    setAiImproving(true);
     try {
-      const res = await smartParseUniversal(t, {
-        customCategories,
-        customParents: customParentCategories,
-        expenses,
-        defaultAccount,
-        friends,
-        bazarCatalog,
-        bazarItemMeta,
-        bazarActiveList,
-      });
-      if (!res.items.length) {
+      const res = await smartParseUniversal(t, ctx);
+      if (seq !== parseSeqRef.current) return;
+      if (res.usedAi && res.items.length > 0) {
+        let updatedAny = false;
+        setItems((prev) => {
+          if (!prev || prev.length === 0) {
+            updatedAny = true;
+            initialKeysRef.current = res.items.map((it) => it.key);
+            return res.items;
+          }
+          const next = [...prev];
+          const initKeys = initialKeysRef.current;
+          // Update only drafts the user has neither edited nor removed
+          for (let i = 0; i < res.items.length; i++) {
+            if (removedIndicesRef.current.has(i) || editedIndicesRef.current.has(i)) continue;
+            if (i < initKeys.length) {
+              const targetKey = initKeys[i];
+              const idxInPrev = next.findIndex((it) => it.key === targetKey);
+              if (idxInPrev >= 0) {
+                next[idxInPrev] = { ...res.items[i], key: targetKey };
+                updatedAny = true;
+              }
+            } else if (editedIndicesRef.current.size === 0 && removedIndicesRef.current.size === 0) {
+              next.push(res.items[i]);
+              updatedAny = true;
+            }
+          }
+          return next;
+        });
+        if (updatedAny) setUsedAi(true);
+      } else if (res.aiError) {
+        setAiError(true);
+        setAiErrorMessage(res.aiErrorMessage || '');
+        if (!local.length) {
+          onNotify(
+            isEn
+              ? 'Nothing detected. Example: coffee 10, tomato 2 kg 120'
+              : 'কিছু শনাক্ত হয়নি। উদাহরণ: চা ১০, টমেটো ২ কেজি ১২০'
+          );
+        }
+      } else if (!local.length) {
         onNotify(
           isEn
             ? 'Nothing detected. Example: coffee 10, tomato 2 kg 120'
             : 'কিছু শনাক্ত হয়নি। উদাহরণ: চা ১০, টমেটো ২ কেজি ১২০'
         );
-      } else {
-        setItems(res.items);
-        setUsedAi(res.usedAi);
-        setAiError(Boolean(res.aiError));
-        setAiErrorMessage(res.aiErrorMessage || '');
       }
     } finally {
-      setLoading(false);
+      if (seq === parseSeqRef.current) {
+        setLoading(false);
+        setAiImproving(false);
+      }
     }
   };
 
-  const patch = (key: string, p: Partial<UniversalSmartItem>) =>
+  const markEdited = (key: string) => {
+    const idx = initialKeysRef.current.indexOf(key);
+    if (idx >= 0) editedIndicesRef.current.add(idx);
+  };
+
+  const patch = (key: string, p: Partial<UniversalSmartItem>) => {
+    markEdited(key);
     setItems((prev) =>
       prev
         ? prev.map((i) => (i.key === key ? { ...i, ...p, error: undefined } : i))
         : prev
     );
+  };
 
   const handleChangeIntent = (key: string, nextIntent: UniversalIntent) => {
+    markEdited(key);
     setItems((prev) =>
       prev
         ? prev.map((i) =>
@@ -465,6 +551,8 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
       }
 
       if (failed.length === 0) {
+        parseSeqRef.current += 1;
+        setAiImproving(false);
         onNotify(
           isEn
             ? `${savedCount} item(s) saved`
@@ -601,15 +689,25 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
       {items && (
         <div className="mt-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 space-y-2.5">
           <div className="flex items-center justify-between text-xs gap-2">
-            <span className="font-bold text-slate-700 dark:text-slate-200">
-              {isEn ? 'Check & save' : 'দেখে নিয়ে সেভ করুন'}
-              <span className="ml-2 font-normal text-slate-400">
+            <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center flex-wrap gap-x-2 gap-y-0.5">
+              <span>{isEn ? 'Check & save' : 'দেখে নিয়ে সেভ করুন'}</span>
+              <span className="font-normal text-slate-400">
                 {usedAi ? 'AI' : isEn ? 'Offline' : 'অফলাইন'}
               </span>
+              {aiImproving && (
+                <span className="inline-flex items-center gap-1 font-normal text-[11px] text-[#E2136E] dark:text-[#FF4D94]">
+                  <Loader2 size={11} className="animate-spin" />
+                  {isEn ? 'AI is improving this…' : 'AI উন্নত করছে…'}
+                </span>
+              )}
             </span>
             <button
               type="button"
-              onClick={() => setItems(null)}
+              onClick={() => {
+                parseSeqRef.current += 1;
+                setAiImproving(false);
+                setItems(null);
+              }}
               aria-label="Close"
               className="min-h-[44px] min-w-[44px] -mr-2 -my-2 flex items-center justify-center text-slate-400"
             >
@@ -693,12 +791,14 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      const idx = initialKeysRef.current.indexOf(it.key);
+                      if (idx >= 0) removedIndicesRef.current.add(idx);
                       setItems((prev) => {
                         const next = (prev || []).filter((x) => x.key !== it.key);
                         return next.length ? next : null;
-                      })
-                    }
+                      });
+                    }}
                     aria-label={isEn ? 'Remove' : 'বাদ দিন'}
                     className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-red-500 shrink-0"
                   >

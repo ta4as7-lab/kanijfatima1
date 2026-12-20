@@ -596,15 +596,10 @@ export async function parseWithGemini(
   });
 
   const prompt = [
-    'Parse this expense input (English, Bengali, or Banglish) into JSON { "items": [...] }.',
-    `Today is ${getTodayISO()}. Default account is "${ctx.defaultAccount}".`,
+    `Parse expenses (en/bn/banglish) to JSON {items}. Today: ${getTodayISO()}. Default account: "${ctx.defaultAccount}".`,
     `Parents: ${parentList.join(', ')}`,
-    `Subcategories: ${subList.slice(0, 120).join(', ')}`,
-    'Each item: { amount (positive number), parentId, subId, newNameBn, newNameEn, emoji, account ("bkash"|"bank"|"cash"), date (YYYY-MM-DD), note }.',
-    'Rules:',
-    '- note / name must be the item\'s CORRECTLY SPELLED name, fix typos and phonetic spellings (for example \'cofi\' -> \'Coffee\', \'ricsha\' -> \'Rickshaw\', \'peyaj\' -> \'Onion\' in English UI, \'কফি\' for Bengali). Keep the language the user typed in. Do not copy a misspelled word.',
-    '- Reuse an existing parentId/subId when possible.',
-    '- Only set newNameBn/newNameEn/emoji when no existing sub-category fits.',
+    `Subs: ${subList.slice(0, 60).join(', ')}`,
+    'Reuse existing parentId/subId when possible; fix typos in same script; only fill newNameBn/newNameEn/emoji if no sub fits.',
     `Input: ${JSON.stringify(text)}`,
   ].join('\n');
 

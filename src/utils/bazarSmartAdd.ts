@@ -446,10 +446,7 @@ export async function parseBazarWithGemini(
   }
 
   const prompt = [
-    'Parse grocery/bazar shopping items from this input (English, Bengali, or Banglish) into JSON { "items": [...] }.',
-    'Each item: { name (string), qty (number|null), unit ("g"|"kg"|"l"|"ml"|"pcs"|"hali"|"dozen"|"packet"|"bundle"|"service"|null), price (number|null), shopName (string|null) }.',
-    'Rules:',
-    '- note / name must be the item\'s CORRECTLY SPELLED name, fix typos and phonetic spellings (for example \'cofi\' -> \'Coffee\', \'ricsha\' -> \'Rickshaw\', \'peyaj\' -> \'Onion\' in English UI, \'কফি\' for Bengali). Keep the language the user typed in. Do not copy a misspelled word.',
+    'Parse grocery items (en/bn/banglish) to JSON {items}. Fix typos in same script.',
     `Input: ${JSON.stringify(text)}`,
   ].join('\n');
 

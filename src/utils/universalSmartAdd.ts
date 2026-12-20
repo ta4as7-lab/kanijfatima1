@@ -473,45 +473,38 @@ function buildCategoryLists(ctx: UniversalSmartContext) {
   return { parents, validParents, validSubSet, subLabels };
 }
 
-export async function smartParseUniversal(
-  text: string,
-  ctx: UniversalSmartContext
-): Promise<UniversalParseResult> {
-  const local = parseUniversalLocal(text, ctx);
-  const unsure =
+export function needsUniversalAi(local: UniversalSmartItem[]): boolean {
+  return (
     local.length === 0 ||
     local.some(
       (it) =>
         it.confidence < 0.78 ||
         (it.intent !== 'bazar' && it.amount <= 0) ||
         (['lent', 'borrowed', 'repay', 'store_credit'].includes(it.intent) && !it.personName)
-    );
+    )
+  );
+}
 
-  if (!unsure || !hasAnyAiKey()) {
+export async function smartParseUniversal(
+  text: string,
+  ctx: UniversalSmartContext
+): Promise<UniversalParseResult> {
+  const local = parseUniversalLocal(text, ctx);
+  if (!needsUniversalAi(local) || !hasAnyAiKey()) {
     return { items: local, usedAi: false };
   }
 
   const { parents, validParents, validSubSet, subLabels } = buildCategoryLists(ctx);
-  const friendNames = ctx.friends.map((f) => f.name).slice(0, 60);
+  const friendNames = ctx.friends.map((f) => f.name).slice(0, 40);
   const today = getTodayISO();
 
   const prompt = [
-    'Parse every item from this personal finance input (English, Bengali, or Banglish) into JSON.',
-    `Today is ${today}.`,
+    `Parse personal finance items (en/bn/banglish) to JSON. Today: ${today}.`,
     `Parents: ${parents.map((p) => p.label).join(', ')}`,
-    `Subs: ${subLabels.slice(0, 80).join(', ')}`,
-    friendNames.length
-      ? `Existing people/stores (match exact spelling if close): ${friendNames.join(', ')}`
-      : '',
-    'Rules:',
-    '- intent must be one of: expense, bazar, lent, borrowed, repay, store_credit.',
-    '- Use "bazar" for grocery items with quantity/unit (e.g. tomato 2 kg 120, ডিম ১ ডজন).',
-    '- Use "lent" when I gave/lent money to someone. Use "borrowed" when I took/borrowed a loan.',
-    '- Use "repay" when repaying/returning a debt (set repayDirection to "repayment_paid" or "repayment_received").',
-    '- Use "store_credit" for buying on credit / baki from a store.',
-    '- Default to "expense" when there is an amount and nothing else matches.',
-    '- Fix typos in names/notes in the same script as typed (e.g. "cofi" -> "Coffee", "karin" -> "Karim"). Never copy misspelled words.',
-    '- date must be YYYY-MM-DD or null. account must be bkash, bank, cash, or null.',
+    `Subs: ${subLabels.slice(0, 50).join(', ')}`,
+    friendNames.length ? `People: ${friendNames.join(', ')}` : '',
+    'Intents: expense (default), bazar (qty/unit grocery), lent, borrowed, repay (repayDirection: repayment_paid|repayment_received), store_credit (baki).',
+    'Fix typos in same script. date=YYYY-MM-DD|null, account=bkash|bank|cash|null.',
     `Input: ${JSON.stringify(text)}`,
   ]
     .filter(Boolean)
