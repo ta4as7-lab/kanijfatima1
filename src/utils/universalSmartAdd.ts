@@ -25,6 +25,7 @@ import {
   parseDebtLocal,
   parsePerson,
 } from './smartEntry';
+import { CATEGORY_CLASSIFICATION_RULE } from './smartEntryParser';
 
 export type UniversalIntent =
   | 'expense'
@@ -68,7 +69,7 @@ export interface UniversalSmartItem {
   bazarL2Id: string;
   // Metadata
   confidence: number;
-  source: 'local' | 'history' | 'ai';
+  source: 'local' | 'history' | 'ai' | 'none' | 'user';
   error?: string;
 }
 
@@ -267,7 +268,7 @@ function guessExpenseCategoryForNote(
   note: string,
   amount: number,
   expenseCtx: SmartAddContext
-): { parentId: string; subId: string; confidence: number } {
+): { parentId: string; subId: string; confidence: number; source: 'local' | 'history' | 'ai' | 'none' } {
   const text = `${note} ${amount > 0 ? amount : 1}`.trim();
   const parsed = parseLocal(text, expenseCtx);
   if (parsed.length > 0) {
@@ -275,9 +276,10 @@ function guessExpenseCategoryForNote(
       parentId: parsed[0].parentId,
       subId: parsed[0].subId,
       confidence: parsed[0].confidence,
+      source: parsed[0].source,
     };
   }
-  return { parentId: 'others', subId: 'general', confidence: 0.5 };
+  return { parentId: 'others', subId: 'general', confidence: 0.5, source: 'none' };
 }
 
 export function parseUniversalLocal(
@@ -351,6 +353,7 @@ export function parseUniversalLocal(
         const cat = guessExpenseCategoryForNote(item.note || seg, item.amount, expenseCtx);
         item.parentId = cat.parentId;
         item.subId = cat.subId;
+        item.source = cat.source;
       }
 
       if (!item.amount) {
@@ -467,7 +470,9 @@ function buildCategoryLists(ctx: UniversalSmartContext) {
       if (s.isSystem) continue;
       validSubSet.add(`${pid}::${s.id}`);
       const def = BUILTIN_SUBCATEGORIES.find((b) => b.id === s.id && b.parentId === pid);
-      subLabels.push(`${pid}/${s.id}=${s.nameEn || def?.nameEn || s.id}`);
+      const en = s.nameEn || def?.nameEn || s.id;
+      const bn = s.nameBn || def?.nameBn || en;
+      subLabels.push(`${pid}/${s.id}=${en} / ${bn}`);
     }
   }
   return { parents, validParents, validSubSet, subLabels };
@@ -478,7 +483,7 @@ export function needsUniversalAi(local: UniversalSmartItem[]): boolean {
     local.length === 0 ||
     local.some(
       (it) =>
-        it.confidence < 0.78 ||
+        ((it.intent === 'expense' || it.intent === 'store_credit') && it.source === 'none') ||
         (it.intent !== 'bazar' && it.amount <= 0) ||
         (['lent', 'borrowed', 'repay', 'store_credit'].includes(it.intent) && !it.personName)
     )
@@ -500,8 +505,10 @@ export async function smartParseUniversal(
 
   const prompt = [
     `Parse personal finance items (en/bn/banglish) to JSON. Today: ${today}.`,
-    `Parents: ${parents.map((p) => p.label).join(', ')}`,
-    `Subs: ${subLabels.slice(0, 50).join(', ')}`,
+    'Answer with ONLY one of the allowed categoryId and subCategoryId ids listed below. Never invent new ids.',
+    CATEGORY_CLASSIFICATION_RULE,
+    `Allowed parents (id = English / Bengali): ${parents.map((p) => p.label).join(', ')}`,
+    `Allowed subs (parentId/subId = English / Bengali): ${subLabels.join(', ')}`,
     friendNames.length ? `People: ${friendNames.join(', ')}` : '',
     'Intents: expense (default), bazar (qty/unit grocery), lent, borrowed, repay (repayDirection: repayment_paid|repayment_received), store_credit (baki).',
     'Fix typos in same script. date=YYYY-MM-DD|null, account=bkash|bank|cash|null.',
@@ -510,10 +517,31 @@ export async function smartParseUniversal(
     .filter(Boolean)
     .join('\n');
 
+  const strictSchema: Record<string, unknown> = {
+    ...UNIVERSAL_GEMINI_SCHEMA,
+    properties: {
+      items: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            ...((UNIVERSAL_GEMINI_SCHEMA.properties as { items: { items: { properties: Record<string, unknown> } } }).items.items.properties),
+            categoryId: {
+              type: 'STRING',
+              nullable: true,
+              enum: Array.from(validParents),
+            },
+          },
+          required: ['intent'],
+        },
+      },
+    },
+  };
+
   try {
     const json = await callGeminiJson<{ items?: GeminiUniversalRawItem[] }>(
       prompt,
-      UNIVERSAL_GEMINI_SCHEMA
+      strictSchema
     );
     const rawItems = Array.isArray(json?.items) ? json.items : [];
     const parsed: UniversalSmartItem[] = [];
@@ -609,7 +637,52 @@ export async function smartParseUniversal(
     });
 
     if (parsed.length > 0) {
-      return { items: parsed, usedAi: true };
+      if (local.length === 0) {
+        return { items: parsed, usedAi: true };
+      }
+      // Never let AI replace a category already found by (a) history, (b) aliases, or (c) Bazar/keyword rules.
+      let usedAnyAi = false;
+      const merged = local.map((localItem, idx) => {
+        const aiItem = parsed[idx];
+        if (!aiItem) return localItem;
+        const hasReliableCategory =
+          (localItem.intent === 'expense' || localItem.intent === 'store_credit') &&
+          (localItem.source === 'history' || localItem.source === 'local');
+        if (localItem.intent === 'expense' || localItem.intent === 'store_credit') {
+          if (hasReliableCategory) {
+            // Keep reliable local category & source; only fill missing amount/person if needed
+            const filledAmount = localItem.amount > 0 ? localItem.amount : aiItem.amount;
+            const filledPerson = localItem.personName || aiItem.personName;
+            const filledPersonId = localItem.personId || aiItem.personId;
+            return {
+              ...localItem,
+              amount: filledAmount,
+              personName: filledPerson,
+              personId: filledPersonId,
+              isNewPerson: localItem.personName ? localItem.isNewPerson : aiItem.isNewPerson,
+            };
+          }
+          usedAnyAi = true;
+          return {
+            ...localItem,
+            parentId: aiItem.parentId,
+            subId: aiItem.subId,
+            amount: localItem.amount > 0 ? localItem.amount : aiItem.amount,
+            personName: localItem.personName || aiItem.personName,
+            personId: localItem.personId || aiItem.personId,
+            isNewPerson: localItem.personName ? localItem.isNewPerson : aiItem.isNewPerson,
+            confidence: aiItem.confidence,
+            source: 'ai' as const,
+          };
+        }
+        // Debt / repay / bazar: only use AI if missing required field
+        if (localItem.amount <= 0 || (localItem.intent !== 'bazar' && !localItem.personName)) {
+          usedAnyAi = true;
+          return aiItem;
+        }
+        return localItem;
+      });
+      return { items: merged, usedAi: usedAnyAi };
     }
     return { items: local, usedAi: false };
   } catch (err: unknown) {

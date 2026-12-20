@@ -5,8 +5,14 @@ import {
   CustomParentCategory,
   ExpenseEntry,
 } from '../types';
-import { BUILTIN_SUBCATEGORIES, searchTwoLevelCategories } from './categories';
+import {
+  BUILTIN_SUBCATEGORIES,
+  PARENT_CATEGORIES,
+  getSubCategoriesForParent,
+  searchTwoLevelCategories,
+} from './categories';
 import { mapBazarL1ToTwoLevelCategory, resolveBazarCatalog } from './bazarCatalog';
+import { callAiJson } from './aiClient';
 
 /**
  * Offline "smart entry" parser: turns text like "coffee 10, rickshaw 20 bkash, গতকাল lunch ১৫০"
@@ -18,7 +24,10 @@ import { mapBazarL1ToTwoLevelCategory, resolveBazarCatalog } from './bazarCatalo
  * Nothing is saved here; the UI shows the drafts as a preview first.
  */
 
-export type SmartEntrySource = 'history' | 'alias' | 'keyword' | 'none';
+export type SmartEntrySource = 'history' | 'alias' | 'keyword' | 'ai' | 'none';
+
+export const CATEGORY_CLASSIFICATION_RULE =
+  'Dairy (milk, curd, ghee, cheese), eggs, vegetables, fruits, fish, meat, rice, lentils, spices and other grocery items belong to Food › Groceries (parentId="food", subId="groceries"); ready-made meals belong to Food › General (parentId="food", subId="general").';
 
 export interface SmartEntryDraft {
   id: string;
@@ -90,7 +99,22 @@ const CURRENCY_WORDS = new Set(['tk', 'taka', 'bdt', 'টাকা', '৳', '/-'
 const KEYWORD_RULES: { words: string[]; category: string; subCategory: string }[] = [
   { words: ['lunch', 'dinner', 'লাঞ্চ', 'ডিনার', 'biryani', 'biriyani', 'বিরিয়ানি', 'meal', 'খাওয়া'], category: 'food', subCategory: 'general' },
   { words: ['fuchka', 'ফুচকা', 'chotpoti', 'চটপটি', 'shawarma', 'শর্মা', 'sandwich', 'ice cream', 'আইসক্রিম', 'juice', 'জুস'], category: 'food', subCategory: 'fast_food' },
-  { words: ['rice', 'চাল', 'dal', 'ডাল', 'egg', 'মাছ', 'fish', 'মাংস', 'meat', 'vegetable', 'vegetables', 'sugar', 'চিনি', 'milk', 'দুধ', 'flour', 'আটা'], category: 'food', subCategory: 'groceries' },
+  {
+    words: [
+      'rice', 'চাল', 'dal', 'ডাল', 'lentil', 'lentils',
+      'egg', 'eggs', 'ডিম',
+      'মাছ', 'fish', 'মাংস', 'meat',
+      'vegetable', 'vegetables', 'সবজি', 'শাকসবজি',
+      'fruit', 'fruits', 'ফল',
+      'spice', 'spices', 'মসলা', 'oil', 'তেল', 'salt', 'লবণ',
+      'onion', 'পেঁয়াজ', 'potato', 'আলু', 'garlic', 'রসুন', 'ginger', 'আদা',
+      'sugar', 'চিনি',
+      'milk', 'dudh', 'দুধ', 'curd', 'doi', 'দই', 'ghee', 'ঘি', 'cheese', 'পনির',
+      'flour', 'আটা',
+    ],
+    category: 'food',
+    subCategory: 'groceries',
+  },
   { words: ['badam', 'বাদাম', 'chinabadam', 'চিনাবাদাম', 'kaju', 'কাজু', 'kajubadam', 'pista', 'পেস্তা', 'kishmish', 'কিশমিশ', 'khejur', 'খেজুর', 'almond', 'peanut', 'peanuts', 'nuts', 'walnut', 'আখরোট', 'dates', 'dry fruit', 'dry fruits', 'noodles', 'নুডলস'], category: 'food', subCategory: 'groceries' },
   { words: ['biscuit', 'biscuits', 'বিস্কুট', 'chips', 'চিপস', 'chocolate', 'চকলেট', 'cake', 'কেক', 'bread', 'পাউরুটি', 'bun', 'বান'], category: 'food', subCategory: 'breakfast_snacks' },
   { words: ['flexiload', 'ফ্লেক্সিলোড', 'data pack', 'ডাটা'], category: 'bills', subCategory: 'internet_talktime' },
@@ -279,25 +303,136 @@ function lookupAlias(
   return best ? { category: best.category, subCategory: best.subCategory } : null;
 }
 
+/**
+ * Shared step (c) matcher: checks the Bazar item catalog and built-in KEYWORD_RULES.
+ * Returns null if no reliable match is found.
+ */
+export function lookupBazarAndKeywordCategory(
+  desc: string,
+  hiddenCategoryIds: string[] = []
+): { category: string; subCategory: string; source: 'keyword' } | null {
+  const bazar = lookupBazarCatalog(desc);
+  if (bazar && !hiddenCategoryIds.includes(bazar.category)) {
+    return { ...bazar, source: 'keyword' };
+  }
+  const kw = lookupKeyword(desc, hiddenCategoryIds);
+  if (kw) return { ...kw, source: 'keyword' };
+  return null;
+}
+
 function detectCategory(
   desc: string,
   ctx: SmartEntryContext,
   history: HistoryIndex
 ): { category: string; subCategory: string; source: SmartEntrySource } | null {
+  // (a) user's own history
   const hist = lookupHistory(desc, history);
   if (hist) return { category: hist.category, subCategory: hist.subCategory, source: 'history' };
 
+  // (b) app's category names and aliases
   const alias = lookupAlias(desc, ctx);
   if (alias) return { ...alias, source: 'alias' };
 
-  const bazar = lookupBazarCatalog(desc);
-  if (bazar && !(ctx.hiddenCategoryIds || []).includes(bazar.category)) {
-    return { ...bazar, source: 'keyword' };
+  // (c) Bazar item catalog and keyword rules
+  return lookupBazarAndKeywordCategory(desc, ctx.hiddenCategoryIds || []);
+}
+
+/**
+ * Step (d): Ask AI strictly for drafts that (a), (b), and (c) could not categorize.
+ * Sends every allowed category/sub-category id with English & Bengali names and
+ * accepts only exact allowed (categoryId, subCategoryId) pairs.
+ */
+export async function suggestCategoriesWithAi(
+  drafts: SmartEntryDraft[],
+  ctx: SmartEntryContext
+): Promise<Record<string, { category: string; subCategory: string }>> {
+  const uncertain = drafts.filter((d) => d.needsCategory && d.note.trim().length >= 2);
+  if (uncertain.length === 0) return {};
+
+  const hidden = ctx.hiddenCategoryIds || [];
+  const allowedParents = [
+    ...PARENT_CATEGORIES.filter((p) => !p.isSystem && p.id !== 'savings' && !hidden.includes(p.id)).map((p) => ({
+      id: p.id,
+      nameEn: p.nameEn,
+      nameBn: p.nameBn,
+    })),
+    ...(ctx.customParentCategories || [])
+      .filter((p) => !hidden.includes(p.id))
+      .map((p) => ({
+        id: p.id,
+        nameEn: p.nameEn || p.nameBn,
+        nameBn: p.nameBn || p.nameEn,
+      })),
+  ];
+  const validParents = new Set(allowedParents.map((p) => p.id));
+  const validPairs = new Set<string>();
+  const subLines: string[] = [];
+
+  for (const p of allowedParents) {
+    const subs = getSubCategoriesForParent(
+      p.id,
+      ctx.customCategories || [],
+      ctx.customParentCategories || [],
+      ctx.categoryOverrides || {}
+    );
+    for (const s of subs) {
+      if (s.isSystem) continue;
+      validPairs.add(`${p.id}::${s.id}`);
+      const en = s.nameEn || s.id;
+      const bn = s.nameBn || en;
+      subLines.push(`${p.id}/${s.id} = ${en} / ${bn}`);
+    }
   }
 
-  const kw = lookupKeyword(desc, ctx.hiddenCategoryIds || []);
-  if (kw) return { ...kw, source: 'keyword' };
-  return null;
+  const parentLines = allowedParents.map((p) => `${p.id} = ${p.nameEn} / ${p.nameBn}`);
+  const itemLines = uncertain.map((d) => ({ id: d.id, note: d.note.trim() }));
+
+  const prompt = [
+    'Classify each expense item into one allowed categoryId and subCategoryId.',
+    'Answer with ONLY one of the allowed ids listed below. Never invent new ids.',
+    CATEGORY_CLASSIFICATION_RULE,
+    `Allowed parents (id = English / Bengali): ${parentLines.join(', ')}`,
+    `Allowed subs (parentId/subId = English / Bengali): ${subLines.join(', ')}`,
+    `Items: ${JSON.stringify(itemLines)}`,
+  ].join('\n');
+
+  const schema = {
+    type: 'OBJECT',
+    properties: {
+      items: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            id: { type: 'STRING' },
+            categoryId: { type: 'STRING', enum: Array.from(validParents) },
+            subCategoryId: { type: 'STRING' },
+          },
+          required: ['id', 'categoryId', 'subCategoryId'],
+        },
+      },
+    },
+    required: ['items'],
+  };
+
+  const { text } = await callAiJson(prompt, schema);
+  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  const json = (cleaned ? JSON.parse(cleaned) : {}) as {
+    items?: Array<{ id?: string; categoryId?: string; subCategoryId?: string }>;
+  };
+
+  const validIds = new Set(uncertain.map((d) => d.id));
+  const out: Record<string, { category: string; subCategory: string }> = {};
+  for (const row of json.items || []) {
+    const id = String(row?.id || '');
+    const cat = String(row?.categoryId || '').trim();
+    const sub = String(row?.subCategoryId || '').trim();
+    if (!validIds.has(id)) continue;
+    if (!validParents.has(cat)) continue;
+    if (!validPairs.has(`${cat}::${sub}`)) continue;
+    out[id] = { category: cat, subCategory: sub };
+  }
+  return out;
 }
 
 interface SegmentMeta {

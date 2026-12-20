@@ -436,8 +436,8 @@ async function startServer(): Promise<void> {
 Today is ${effectiveToday}. Split the text into one item per expense.
 For each item return: amount (number, Taka), parentId, subId, account (bkash|bank|cash), date (YYYY-MM-DD), note (short, in the user's language).
 Rules:
-- Prefer an EXISTING parentId and subId from the lists below. Use subId "general" if only the parent fits.
-- If no sub-category fits well, keep the best parentId, set subId to "" and fill newNameBn, newNameEn and a single emoji.
+- Answer with ONLY an existing parentId and subId from the lists below. Never invent new ids.
+- Dairy (milk, curd, ghee, cheese), eggs, vegetables, fruits, fish, meat, rice, lentils, spices and other grocery items belong to Food › Groceries (parentId="food", subId="groceries"); ready-made meals belong to Food › General (parentId="food", subId="general").
 - account defaults to ${effectiveAccount}. date defaults to today.
 - Ignore text that is not an expense.
 - note / name must be the item's CORRECTLY SPELLED name, fix typos and phonetic spellings (for example 'cofi' -> 'Coffee', 'ricsha' -> 'Rickshaw', 'peyaj' -> 'Onion' in English UI, 'কফি' for Bengali). Keep the language the user typed in. Do not copy a misspelled word.

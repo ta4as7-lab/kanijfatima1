@@ -12,6 +12,10 @@ import {
 } from './categories';
 import { getTodayISO, toEnglishDigits } from './bengali';
 import { callAiJson, getAiKey, hasAnyAiKey, setAiKey } from './aiClient';
+import {
+  CATEGORY_CLASSIFICATION_RULE,
+  lookupBazarAndKeywordCategory,
+} from './smartEntryParser';
 
 export function getGeminiKey(): string {
   return getAiKey('gemini');
@@ -35,7 +39,7 @@ export interface SmartAddItem {
   date: string;
   note: string;
   confidence: number;
-  source: 'history' | 'local' | 'ai';
+  source: 'history' | 'local' | 'ai' | 'none';
 }
 
 export interface SmartAddContext {
@@ -350,6 +354,17 @@ function matchCategory(
     };
   }
 
+  // (c) Bazar item catalog and keyword rules (shared with smartEntryParser.ts)
+  const bazarOrKw = lookupBazarAndKeywordCategory(note);
+  if (bazarOrKw) {
+    return {
+      parentId: bazarOrKw.category,
+      subId: bazarOrKw.subCategory,
+      confidence: 0.9,
+      source: 'local',
+    };
+  }
+
   // 3a) fuzzy matching (Levenshtein distance <= 1, or <= 2 for words with >= 7 letters)
   let fuzzyBest: {
     c: SubCandidate;
@@ -511,7 +526,7 @@ export function parseLocal(text: string, ctx: SmartAddContext): SmartAddItem[] {
         date,
         note: capitalize(note),
         confidence: 0.2,
-        source: 'local',
+        source: 'none',
       });
     }
   });
@@ -585,6 +600,11 @@ export async function parseWithGemini(
     ),
     ...ctx.customParents.map((p) => `${p.id} = ${p.nameEn} / ${p.nameBn}`),
   ];
+  const validParents = new Set([
+    ...PARENT_CATEGORIES.filter((p) => !p.isSystem && p.id !== 'savings').map((p) => p.id),
+    ...ctx.customParents.map((p) => p.id),
+  ]);
+  const validPairs = new Set(cands.map((c) => `${c.parentId}::${c.subId}`));
   const subList = cands.map((c) => {
     const def = [
       ...BUILTIN_SUBCATEGORIES,
@@ -597,18 +617,37 @@ export async function parseWithGemini(
 
   const prompt = [
     `Parse expenses (en/bn/banglish) to JSON {items}. Today: ${getTodayISO()}. Default account: "${ctx.defaultAccount}".`,
-    `Parents: ${parentList.join(', ')}`,
-    `Subs: ${subList.slice(0, 60).join(', ')}`,
-    'Reuse existing parentId/subId when possible; fix typos in same script; only fill newNameBn/newNameEn/emoji if no sub fits.',
+    'Answer with ONLY one of the allowed parentId and subId ids listed below. Never invent new ids or categories.',
+    CATEGORY_CLASSIFICATION_RULE,
+    `Allowed parents (id = English / Bengali): ${parentList.join(', ')}`,
+    `Allowed subs (parentId/subId = English / Bengali): ${subList.join(', ')}`,
+    'Fix typos in note keeping the same script.',
     `Input: ${JSON.stringify(text)}`,
   ].join('\n');
 
-  const validParents = new Set([
-    ...PARENT_CATEGORIES.filter((p) => !p.isSystem && p.id !== 'savings').map((p) => p.id),
-    ...ctx.customParents.map((p) => p.id),
-  ]);
+  const strictSchema = {
+    type: 'OBJECT',
+    properties: {
+      items: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            amount: { type: 'NUMBER' },
+            parentId: { type: 'STRING', enum: Array.from(validParents) },
+            subId: { type: 'STRING' },
+            account: { type: 'STRING', enum: ['bkash', 'bank', 'cash'] },
+            date: { type: 'STRING' },
+            note: { type: 'STRING' },
+          },
+          required: ['amount', 'parentId', 'subId', 'account', 'date', 'note'],
+        },
+      },
+    },
+    required: ['items'],
+  };
 
-  const { text: aiText } = await callAiJson(prompt, SMART_ADD_SCHEMA);
+  const { text: aiText } = await callAiJson(prompt, strictSchema);
   const cleaned = aiText
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
@@ -620,9 +659,10 @@ export async function parseWithGemini(
   (json.items || []).forEach((it, idx) => {
     const amount = Number(it.amount);
     if (!Number.isFinite(amount) || amount <= 0) return;
-    const parentId = validParents.has(String(it.parentId)) ? String(it.parentId) : 'others';
-    const subExists = cands.some((c) => c.parentId === parentId && c.subId === it.subId);
-    const wantsNew = !subExists && Boolean((it.newNameBn || it.newNameEn || '').trim());
+    const rawParent = String(it.parentId || '').trim();
+    const rawSub = String(it.subId || '').trim();
+    const parentId = validParents.has(rawParent) ? rawParent : 'others';
+    const subExists = validPairs.has(`${parentId}::${rawSub}`);
     const acc =
       (['bkash', 'bank', 'cash'] as const).find((a) => a === it.account) || ctx.defaultAccount;
     const date = /^\d{4}-\d{2}-\d{2}$/.test(String(it.date)) ? String(it.date) : getTodayISO();
@@ -630,22 +670,22 @@ export async function parseWithGemini(
       key: `ai${idx}_${Date.now()}`,
       amount,
       parentId,
-      subId: subExists ? String(it.subId) : wantsNew ? '' : 'general',
-      isNew: wantsNew,
-      newNameBn: (it.newNameBn || it.newNameEn || '').trim(),
-      newNameEn: (it.newNameEn || it.newNameBn || '').trim(),
-      newEmoji: (it.emoji || '').trim().slice(0, 4),
+      subId: subExists ? rawSub : 'general',
+      isNew: false,
+      newNameBn: '',
+      newNameEn: '',
+      newEmoji: '',
       account: acc,
       date,
       note: capitalize((it.note || '').trim()),
-      confidence: wantsNew ? 0.7 : 0.85,
+      confidence: 0.85,
       source: 'ai',
     });
   });
   return out;
 }
 
-/** Local parse first; calls the AI client with provider fallback if local is unsure or has low confidence. */
+/** Local rules first (history -> aliases -> Bazar/keywords); asks AI ONLY for unmatched items and never overrides matched categories. */
 export async function smartParse(
   text: string,
   ctx: SmartAddContext
@@ -656,11 +696,33 @@ export async function smartParse(
   aiErrorMessage?: string;
 }> {
   const local = parseLocal(text, ctx);
-  const unsure = local.length === 0 || local.some((i) => i.confidence < 0.8);
-  if (unsure && hasAnyAiKey()) {
+  const needsAi = local.length === 0 || local.some((i) => i.source === 'none');
+  if (needsAi && hasAnyAiKey()) {
     try {
       const ai = await parseWithGemini(text, ctx);
-      if (ai.length) return { items: ai, usedAi: true };
+      if (ai.length) {
+        if (local.length === 0) {
+          return { items: ai, usedAi: true };
+        }
+        let usedAnyAi = false;
+        const merged = local.map((item, idx) => {
+          if (item.source === 'history' || item.source === 'local') {
+            return item;
+          }
+          const aiItem = ai[idx];
+          if (!aiItem) return item;
+          usedAnyAi = true;
+          return {
+            ...item,
+            parentId: aiItem.parentId,
+            subId: aiItem.subId,
+            isNew: false,
+            confidence: aiItem.confidence,
+            source: 'ai' as const,
+          };
+        });
+        return { items: merged, usedAi: usedAnyAi };
+      }
     } catch (err: unknown) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       return {

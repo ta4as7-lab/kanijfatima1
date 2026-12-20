@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Sparkles, X, Trash2, AlertTriangle, CheckCircle2, History } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Sparkles, X, Trash2, AlertTriangle, CheckCircle2, History, Loader2 } from 'lucide-react';
 import { CategoryPicker } from './CategoryPicker';
 import {
   CashAccountId,
@@ -12,7 +12,12 @@ import {
   Language,
 } from '../types';
 import { formatTaka, getTodayISO } from '../utils/bengali';
-import { parseSmartEntries, SmartEntryDraft } from '../utils/smartEntryParser';
+import {
+  parseSmartEntries,
+  SmartEntryContext,
+  SmartEntryDraft,
+  suggestCategoriesWithAi,
+} from '../utils/smartEntryParser';
 
 interface SmartEntryPanelProps {
   lang: Language;
@@ -94,41 +99,121 @@ export const SmartEntryPanel: React.FC<SmartEntryPanelProps> = ({
 
   const cashDefault: CashAccountId = defaultAccount === 'reserve' ? 'cash' : defaultAccount;
 
-  const parsed = useMemo(
-    () =>
-      parseSmartEntries(text, {
-        today: getTodayISO(),
-        defaultAccount: cashDefault,
-        expenses,
-        customCategories,
-        customParentCategories,
-        categoryOverrides,
-        hiddenCategoryIds,
-      }),
-    [text, cashDefault, expenses, customCategories, customParentCategories, categoryOverrides, hiddenCategoryIds]
+  const smartCtx: SmartEntryContext = useMemo(
+    () => ({
+      today: getTodayISO(),
+      defaultAccount: cashDefault,
+      expenses,
+      customCategories,
+      customParentCategories,
+      categoryOverrides,
+      hiddenCategoryIds,
+    }),
+    [cashDefault, expenses, customCategories, customParentCategories, categoryOverrides, hiddenCategoryIds]
   );
 
-  // Merge the user's edits on top of what was parsed.
-  const drafts: (SmartEntryDraft & { edited: boolean })[] = useMemo(
+  const parsed = useMemo(() => parseSmartEntries(text, smartCtx), [text, smartCtx]);
+
+  // Step (d): AI suggestions keyed by `${id}::${normalizedNote}` — used ONLY when (a)/(b)/(c) found nothing.
+  const [aiSuggestions, setAiSuggestions] = useState<
+    Record<string, { category: string; subCategory: string }>
+  >({});
+  const [aiCheckingKeys, setAiCheckingKeys] = useState<Record<string, true>>({});
+  const aiSeqRef = useRef(0);
+
+  const uncertainKey = useMemo(
+    () =>
+      parsed
+        .filter((d) => d.needsCategory && d.note.trim().length >= 2)
+        .map((d) => `${d.id}::${d.note.trim().toLowerCase()}`)
+        .join('|'),
+    [parsed]
+  );
+
+  useEffect(() => {
+    const targets = parsed.filter(
+      (d) =>
+        d.needsCategory &&
+        d.note.trim().length >= 2 &&
+        !aiSuggestions[`${d.id}::${d.note.trim().toLowerCase()}`]
+    );
+    if (targets.length === 0) {
+      setAiCheckingKeys({});
+      return;
+    }
+
+    const seq = ++aiSeqRef.current;
+    const timer = window.setTimeout(async () => {
+      const pendingMap: Record<string, true> = {};
+      targets.forEach((d) => {
+        pendingMap[`${d.id}::${d.note.trim().toLowerCase()}`] = true;
+      });
+      setAiCheckingKeys(pendingMap);
+      try {
+        const result = await suggestCategoriesWithAi(targets, smartCtx);
+        if (seq !== aiSeqRef.current) return;
+        if (Object.keys(result).length > 0) {
+          setAiSuggestions((prev) => {
+            const next = { ...prev };
+            for (const d of targets) {
+              const hit = result[d.id];
+              if (hit) next[`${d.id}::${d.note.trim().toLowerCase()}`] = hit;
+            }
+            return next;
+          });
+        }
+      } catch {
+        // Keep offline "Not sure — choose a category" fallback silently
+      } finally {
+        if (seq === aiSeqRef.current) {
+          setAiCheckingKeys({});
+        }
+      }
+    }, 450);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uncertainKey, smartCtx]);
+
+  // Merge user edits and (only when (a)/(b)/(c) found nothing) AI suggestions on top of parsed drafts.
+  const drafts: (SmartEntryDraft & { edited: boolean; aiPending: boolean })[] = useMemo(
     () =>
       parsed.map((p, i) => {
+        const aiKey = `${p.id}::${p.note.trim().toLowerCase()}`;
+        const aiHit = p.needsCategory ? aiSuggestions[aiKey] : undefined;
+        const base: SmartEntryDraft = aiHit
+          ? {
+              ...p,
+              category: aiHit.category,
+              subCategory: aiHit.subCategory,
+              source: 'ai',
+              needsCategory: false,
+            }
+          : p;
+        const aiPending = Boolean(p.needsCategory && !aiHit && aiCheckingKeys[aiKey]);
+
         const o = overrides[i];
-        if (!o || o.forNote !== p.note || o.forAmount !== p.amount) return { ...p, edited: false };
+        if (!o || o.forNote !== p.note || o.forAmount !== p.amount) {
+          return { ...base, edited: false, aiPending };
+        }
         const categoryChanged = o.category !== undefined;
         return {
-          ...p,
-          note: o.note ?? p.note,
-          amount: o.amount !== undefined ? o.amount : p.amount,
-          category: o.category ?? p.category,
-          subCategory: o.subCategory ?? p.subCategory,
-          account: o.account ?? p.account,
-          date: o.date ?? p.date,
-          needsCategory: categoryChanged ? false : p.needsCategory,
-          source: categoryChanged ? 'none' : p.source,
+          ...base,
+          note: o.note ?? base.note,
+          amount: o.amount !== undefined ? o.amount : base.amount,
+          category: o.category ?? base.category,
+          subCategory: o.subCategory ?? base.subCategory,
+          account: o.account ?? base.account,
+          date: o.date ?? base.date,
+          needsCategory: categoryChanged ? false : base.needsCategory,
+          source: categoryChanged ? 'none' : base.source,
           edited: true,
+          aiPending: categoryChanged ? false : aiPending,
         };
       }),
-    [parsed, overrides]
+    [parsed, overrides, aiSuggestions, aiCheckingKeys]
   );
 
   const active = text.trim().length > 0;
@@ -336,7 +421,11 @@ export const SmartEntryPanel: React.FC<SmartEntryPanelProps> = ({
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold">
                 {d.needsCategory ? (
                   <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
-                    <AlertTriangle className="w-3.5 h-3.5" />
+                    {d.aiPending ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                    )}
                     {isEn ? 'Not sure — choose a category' : 'বুঝতে পারিনি — ক্যাটাগরি বেছে নিন'}
                   </span>
                 ) : d.source === 'history' ? (
@@ -348,6 +437,11 @@ export const SmartEntryPanel: React.FC<SmartEntryPanelProps> = ({
                   <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     {isEn ? 'Matched automatically' : 'নিজে থেকে মিলেছে'}
+                  </span>
+                ) : d.source === 'ai' ? (
+                  <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-300">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {isEn ? 'AI suggestion' : 'AI সাজেশন'}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-[#7A8190]">

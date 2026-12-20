@@ -278,15 +278,31 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
           }
           const next = [...prev];
           const initKeys = initialKeysRef.current;
-          // Update only drafts the user has neither edited nor removed
+          // Update only drafts the user has neither edited nor removed, and never override (a)/(b)/(c) categories
           for (let i = 0; i < res.items.length; i++) {
             if (removedIndicesRef.current.has(i) || editedIndicesRef.current.has(i)) continue;
             if (i < initKeys.length) {
               const targetKey = initKeys[i];
               const idxInPrev = next.findIndex((it) => it.key === targetKey);
               if (idxInPrev >= 0) {
-                next[idxInPrev] = { ...res.items[i], key: targetKey };
-                updatedAny = true;
+                const cur = next[idxInPrev];
+                const incoming = res.items[i];
+                const hasReliableCat =
+                  (cur.intent === 'expense' || cur.intent === 'store_credit') &&
+                  (cur.source === 'history' || cur.source === 'local' || cur.source === 'user');
+                if (hasReliableCat) {
+                  next[idxInPrev] = {
+                    ...incoming,
+                    key: targetKey,
+                    parentId: cur.parentId,
+                    subId: cur.subId,
+                    isNewCategory: cur.isNewCategory,
+                    source: cur.source,
+                  };
+                } else {
+                  next[idxInPrev] = { ...incoming, key: targetKey };
+                  if (incoming.source === 'ai') updatedAny = true;
+                }
               }
             } else if (editedIndicesRef.current.size === 0 && removedIndicesRef.current.size === 0) {
               next.push(res.items[i]);
@@ -771,6 +787,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
                             subId: 'general',
                             isNewCategory: false,
                             confidence: 1,
+                            source: 'user',
                           })
                         }
                         className="rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent px-2 py-2 min-h-[44px]"
@@ -805,11 +822,13 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
                                 newNameBn: it.note,
                                 newNameEn: it.note,
                                 confidence: 1,
+                                source: 'user',
                               });
                             } else {
                               patch(it.key, {
                                 subId: e.target.value,
                                 confidence: 1,
+                                source: 'user',
                               });
                             }
                           }}
@@ -1096,6 +1115,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
                           patch(it.key, {
                             parentId: e.target.value,
                             subId: 'general',
+                            source: 'user',
                           })
                         }
                         className="rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent px-2 min-h-[44px]"
@@ -1109,7 +1129,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
                       <select
                         value={it.subId}
                         onChange={(e) =>
-                          patch(it.key, { subId: e.target.value })
+                          patch(it.key, { subId: e.target.value, source: 'user' })
                         }
                         className="rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent px-2 min-h-[44px]"
                       >
@@ -1133,6 +1153,40 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
                       />
                     </div>
                   </div>
+                )}
+
+                {(it.intent === 'expense' || it.intent === 'store_credit') && (
+                  <p
+                    className={`text-[11px] font-semibold ${
+                      it.source === 'none'
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : it.source === 'history' || it.source === 'local'
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : it.source === 'ai'
+                            ? 'text-sky-700 dark:text-sky-300'
+                            : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {it.source === 'none'
+                      ? isEn
+                        ? 'Not sure — choose a category'
+                        : 'বুঝতে পারিনি — ক্যাটাগরি বেছে নিন'
+                      : it.source === 'history'
+                        ? isEn
+                          ? 'From your earlier entries'
+                          : 'আপনার আগের এন্ট্রি থেকে'
+                        : it.source === 'local'
+                          ? isEn
+                            ? 'Matched automatically'
+                            : 'নিজে থেকে মিলেছে'
+                          : it.source === 'ai'
+                            ? isEn
+                              ? 'AI suggestion'
+                              : 'AI সাজেশন'
+                            : isEn
+                              ? 'Category chosen by you'
+                              : 'আপনার বেছে নেওয়া ক্যাটাগরি'}
+                  </p>
                 )}
 
                 {it.isNewCategory && it.intent === 'expense' && (
