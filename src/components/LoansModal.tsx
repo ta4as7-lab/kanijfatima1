@@ -33,6 +33,13 @@ import {
   isCashAccount,
 } from '../utils/bengali';
 import { AccountSelector } from './AccountSelector';
+import { SmartTextBox } from './SmartTextBox';
+import {
+  DebtSmartParseResult,
+  fixNoteSpelling,
+  parseAmountAndDate,
+  smartParseDebt,
+} from '../utils/smartEntry';
 
 interface LoansModalProps {
   isOpen: boolean;
@@ -107,6 +114,23 @@ export const LoansModal: React.FC<LoansModalProps> = ({
   const [repayNote, setRepayNote] = useState('');
   const [repayError, setRepayError] = useState('');
   const [pendingDeleteLoanId, setPendingDeleteLoanId] = useState<string | null>(null);
+  const [loanSmartSnapshot, setLoanSmartSnapshot] = useState<{
+    lenderName: string;
+    loanAmount: string;
+    loanDate: string;
+    loanDueDate: string;
+    loanNote: string;
+    isReceivedIntoAccount: boolean;
+    receivedAccount: CashAccountId;
+  } | null>(null);
+  const [loanSmartHint, setLoanSmartHint] = useState('');
+  const [repaySmartSnapshot, setRepaySmartSnapshot] = useState<{
+    repayAmount: string;
+    repayAccount: CashOrReserveAccountId;
+    repayDate: string;
+    repayNote: string;
+  } | null>(null);
+  const [repaySmartHint, setRepaySmartHint] = useState('');
 
   const resetLoanForm = (loan?: LoanEntry) => {
     if (loan) {
@@ -135,6 +159,8 @@ export const LoansModal: React.FC<LoansModalProps> = ({
       setReceivedAccount(defCash);
     }
     setLoanError('');
+    setLoanSmartSnapshot(null);
+    setLoanSmartHint('');
     setView('loan_form');
   };
 
@@ -162,6 +188,8 @@ export const LoansModal: React.FC<LoansModalProps> = ({
       setRepayNote('');
     }
     setRepayError('');
+    setRepaySmartSnapshot(null);
+    setRepaySmartHint('');
     setView('repay_form');
   };
 
@@ -712,6 +740,78 @@ export const LoansModal: React.FC<LoansModalProps> = ({
         {/* ADD / EDIT LOAN FORM */}
         {view === 'loan_form' && (
           <form onSubmit={handleSubmitLoan} className="flex-1 overflow-y-auto space-y-3.5 pr-0.5">
+            {!editingLoan && (
+              <SmartTextBox<DebtSmartParseResult>
+                lang={lang}
+                placeholder={
+                  isEn
+                    ? 'e.g. Rahim theke 2000 loan nilam bank'
+                    : 'যেমন: রহিম থেকে ২০০০ লোন নিলাম ব্যাংক'
+                }
+                onParse={async (raw) => {
+                  const known = Array.from(
+                    new Set([
+                      ...(data.loans || []).map((l) => l.lenderName),
+                      ...(data.friends || []).map((f) => f.name),
+                    ])
+                  );
+                  const res = await smartParseDebt(raw, known);
+                  return { values: res, usedAi: res.usedAi, aiError: res.aiError };
+                }}
+                onResult={(vals) => {
+                  if (!loanSmartSnapshot) {
+                    setLoanSmartSnapshot({
+                      lenderName,
+                      loanAmount,
+                      loanDate,
+                      loanDueDate,
+                      loanNote,
+                      isReceivedIntoAccount,
+                      receivedAccount,
+                    });
+                  }
+                  const parts: string[] = [];
+                  if (vals.personName) {
+                    setLenderName(vals.personName);
+                    parts.push(vals.personName);
+                  }
+                  if (vals.amount && vals.amount > 0) {
+                    setLoanAmount(String(vals.amount));
+                    parts.push(formatTaka(vals.amount, { lang }));
+                  }
+                  if (vals.date) {
+                    setLoanDate(vals.date);
+                  }
+                  if (vals.dueDate) {
+                    setLoanDueDate(vals.dueDate);
+                  }
+                  if (vals.account) {
+                    setIsReceivedIntoAccount(true);
+                    setReceivedAccount(vals.account);
+                    parts.push(getAccountLabel(vals.account, lang));
+                  }
+                  if (vals.note) {
+                    setLoanNote(vals.note);
+                  }
+                  setLoanError('');
+                  setLoanSmartHint(parts.join(' · '));
+                }}
+                canUndo={Boolean(loanSmartSnapshot)}
+                onUndo={() => {
+                  if (!loanSmartSnapshot) return;
+                  setLenderName(loanSmartSnapshot.lenderName);
+                  setLoanAmount(loanSmartSnapshot.loanAmount);
+                  setLoanDate(loanSmartSnapshot.loanDate);
+                  setLoanDueDate(loanSmartSnapshot.loanDueDate);
+                  setLoanNote(loanSmartSnapshot.loanNote);
+                  setIsReceivedIntoAccount(loanSmartSnapshot.isReceivedIntoAccount);
+                  setReceivedAccount(loanSmartSnapshot.receivedAccount);
+                  setLoanSmartSnapshot(null);
+                  setLoanSmartHint('');
+                }}
+                statusLabel={loanSmartHint}
+              />
+            )}
             <div>
               <label className="block text-xs font-medium text-[#7A8190] dark:text-slate-400 mb-1">
                 {isEn ? 'Lender Name' : 'পাওনাদার / ঋণদাতার নাম'}
@@ -868,6 +968,67 @@ export const LoansModal: React.FC<LoansModalProps> = ({
         {/* REPAYMENT FORM */}
         {view === 'repay_form' && repayLoanSummary && (
           <form onSubmit={handleSubmitRepay} className="flex-1 overflow-y-auto space-y-3.5 pr-0.5">
+            {!editingRepayment && (
+              <SmartTextBox<{
+                amount: number | null;
+                date: string | null;
+                account: CashAccountId | null;
+                note: string;
+              }>
+                lang={lang}
+                placeholder={
+                  isEn
+                    ? 'e.g. 500 bkash today'
+                    : 'যেমন: ৫০০ বিকাশ আজ'
+                }
+                onParse={async (raw) => {
+                  const p = parseAmountAndDate(raw);
+                  return {
+                    values: {
+                      amount: p.amount,
+                      date: p.date,
+                      account: p.account,
+                      note: fixNoteSpelling(p.remainder),
+                    },
+                    usedAi: false,
+                  };
+                }}
+                onResult={(vals) => {
+                  if (!repaySmartSnapshot) {
+                    setRepaySmartSnapshot({
+                      repayAmount,
+                      repayAccount,
+                      repayDate,
+                      repayNote,
+                    });
+                  }
+                  const parts: string[] = [];
+                  if (vals.amount && vals.amount > 0) {
+                    setRepayAmount(String(vals.amount));
+                    parts.push(formatTaka(vals.amount, { lang }));
+                  }
+                  if (vals.date) setRepayDate(vals.date);
+                  if (vals.account) {
+                    setRepayAccount(vals.account);
+                    parts.push(getAccountLabel(vals.account, lang));
+                  }
+                  if (vals.note) setRepayNote(vals.note);
+                  setRepayError('');
+                  setRepaySmartHint(parts.join(' · '));
+                }}
+                canUndo={Boolean(repaySmartSnapshot)}
+                onUndo={() => {
+                  if (!repaySmartSnapshot) return;
+                  setRepayAmount(repaySmartSnapshot.repayAmount);
+                  setRepayAccount(repaySmartSnapshot.repayAccount);
+                  setRepayDate(repaySmartSnapshot.repayDate);
+                  setRepayNote(repaySmartSnapshot.repayNote);
+                  setRepaySmartSnapshot(null);
+                  setRepaySmartHint('');
+                }}
+                statusLabel={repaySmartHint}
+              />
+            )}
             <div className="rounded-[16px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] p-3.5 flex items-center justify-between">
               <div>
                 <p className="text-sm font-bold text-[#1F2430] dark:text-[#F1EEF5]">

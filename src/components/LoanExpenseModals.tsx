@@ -62,6 +62,13 @@ import {
   DebtSplitPaymentInput,
   SplitPaymentToggle,
 } from './DebtSplitPaymentInput';
+import { SmartTextBox } from './SmartTextBox';
+import {
+  DebtSmartParseResult,
+  fixNoteSpelling,
+  parseAmountAndDate,
+  smartParseDebt,
+} from '../utils/smartEntry';
 
 export type PendingSettledLoanConfirm =
   | { kind: 'delete'; tx: DebtTransaction }
@@ -121,6 +128,13 @@ export const SettleLoanExpenseModal: React.FC<SettleLoanExpenseModalProps> = ({
   const [date, setDate] = useState(() => getTodayISO());
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [settleSmartSnapshot, setSettleSmartSnapshot] = useState<{
+    amountStr: string;
+    discountStr: string;
+    account: CashOrReserveAccountId;
+    date: string;
+  } | null>(null);
+  const [settleSmartHint, setSettleSmartHint] = useState('');
 
   const openedTxIdRef = useRef<string | null>(null);
   const isSubmittingRef = useRef(false);
@@ -139,6 +153,8 @@ export const SettleLoanExpenseModal: React.FC<SettleLoanExpenseModalProps> = ({
       setSplitParts(createInitialDebtSplitParts(defaultAccount || 'cash'));
       setDate(getTodayISO());
       setError('');
+      setSettleSmartSnapshot(null);
+      setSettleSmartHint('');
       return;
     }
 
@@ -156,6 +172,8 @@ export const SettleLoanExpenseModal: React.FC<SettleLoanExpenseModalProps> = ({
       setSplitParts(createInitialDebtSplitParts(defaultAccount || 'cash'));
       setDate(getTodayISO());
       setError('');
+      setSettleSmartSnapshot(null);
+      setSettleSmartHint('');
     }
   }, [tx, defaultAccount]);
 
@@ -412,6 +430,49 @@ export const SettleLoanExpenseModal: React.FC<SettleLoanExpenseModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
+          <SmartTextBox<{
+            amount: number | null;
+            date: string | null;
+            account: CashAccountId | null;
+          }>
+            lang={lang}
+            placeholder={isEn ? 'e.g. 500 bkash today' : 'যেমন: ৫০০ বিকাশ আজ'}
+            onParse={async (raw) => {
+              const p = parseAmountAndDate(raw);
+              return {
+                values: { amount: p.amount, date: p.date, account: p.account },
+                usedAi: false,
+              };
+            }}
+            onResult={(vals) => {
+              if (!settleSmartSnapshot) {
+                setSettleSmartSnapshot({ amountStr, discountStr, account, date });
+              }
+              const parts: string[] = [];
+              if (vals.amount && vals.amount > 0) {
+                setAmountStr(String(Math.min(maxRemaining, vals.amount)));
+                parts.push(formatTaka(Math.min(maxRemaining, vals.amount), { lang }));
+              }
+              if (vals.date) setDate(vals.date);
+              if (vals.account) {
+                setAccount(vals.account);
+                parts.push(getAccountLabel(vals.account, lang));
+              }
+              setError('');
+              setSettleSmartHint(parts.join(' · '));
+            }}
+            canUndo={Boolean(settleSmartSnapshot)}
+            onUndo={() => {
+              if (!settleSmartSnapshot) return;
+              setAmountStr(settleSmartSnapshot.amountStr);
+              setDiscountStr(settleSmartSnapshot.discountStr);
+              setAccount(settleSmartSnapshot.account);
+              setDate(settleSmartSnapshot.date);
+              setSettleSmartSnapshot(null);
+              setSettleSmartHint('');
+            }}
+            statusLabel={settleSmartHint}
+          />
           <div className="wallet-receipt-card bg-[#F6F6F8] dark:bg-[#121018] p-3.5 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-[#7A8190] dark:text-[#9CA3AF]">
@@ -1476,6 +1537,15 @@ export const EditLoanExpenseModal: React.FC<EditLoanExpenseModalProps> = ({
   const [dueDate, setDueDate] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
+  const [editSmartSnapshot, setEditSmartSnapshot] = useState<{
+    friendId: string;
+    expenseAmountStr: string;
+    loanAmountStr: string;
+    date: string;
+    dueDate: string;
+    note: string;
+  } | null>(null);
+  const [editSmartHint, setEditSmartHint] = useState('');
 
   useEffect(() => {
     if (!tx) return;
@@ -1508,6 +1578,8 @@ export const EditLoanExpenseModal: React.FC<EditLoanExpenseModalProps> = ({
         : ''
     );
     setError('');
+    setEditSmartSnapshot(null);
+    setEditSmartHint('');
   }, [tx, customCategories, customParentCategories, categoryOverrides]);
 
   useDialogBackAndCooldown(Boolean(tx), onClose, true);
@@ -1633,6 +1705,68 @@ export const EditLoanExpenseModal: React.FC<EditLoanExpenseModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
+          <SmartTextBox<DebtSmartParseResult>
+            lang={lang}
+            placeholder={
+              isStoreCredit
+                ? isEn
+                  ? 'e.g. Daraz theke 1500 credit e Attar kinlam'
+                  : 'যেমন: দারাজ থেকে ১৫০০ বাকিতে আতর কিনলাম'
+                : isEn
+                  ? 'e.g. Rahim theke 1000 loan nilam'
+                  : 'যেমন: রহিম থেকে ১০০০ ধার নিলাম'
+            }
+            onParse={async (raw) => {
+              const known = friends.map((f) => f.name);
+              const res = await smartParseDebt(raw, known);
+              return { values: res, usedAi: res.usedAi, aiError: res.aiError };
+            }}
+            onResult={(vals) => {
+              if (!editSmartSnapshot) {
+                setEditSmartSnapshot({
+                  friendId,
+                  expenseAmountStr,
+                  loanAmountStr,
+                  date,
+                  dueDate,
+                  note,
+                });
+              }
+              const parts: string[] = [];
+              if (vals.personName) {
+                const match = friends.find(
+                  (f) => f.name.toLowerCase() === vals.personName!.toLowerCase()
+                );
+                if (match) {
+                  setFriendId(match.id);
+                  parts.push(match.name);
+                }
+              }
+              if (vals.amount && vals.amount > 0) {
+                setLoanAmountStr(String(vals.amount));
+                if (!isSplitDebt) setExpenseAmountStr(String(vals.amount));
+                parts.push(formatTaka(vals.amount, { lang }));
+              }
+              if (vals.date) setDate(vals.date);
+              if (vals.dueDate) setDueDate(vals.dueDate);
+              if (vals.note) setNote(fixNoteSpelling(vals.note));
+              setError('');
+              setEditSmartHint(parts.join(' · '));
+            }}
+            canUndo={Boolean(editSmartSnapshot)}
+            onUndo={() => {
+              if (!editSmartSnapshot) return;
+              setFriendId(editSmartSnapshot.friendId);
+              setExpenseAmountStr(editSmartSnapshot.expenseAmountStr);
+              setLoanAmountStr(editSmartSnapshot.loanAmountStr);
+              setDate(editSmartSnapshot.date);
+              setDueDate(editSmartSnapshot.dueDate);
+              setNote(editSmartSnapshot.note);
+              setEditSmartSnapshot(null);
+              setEditSmartHint('');
+            }}
+            statusLabel={editSmartHint}
+          />
           <div>
             <label className="block text-xs font-medium text-[#7A8190] dark:text-[#9CA3AF] mb-1">
               {isEn ? 'Borrowed From' : 'কার কাছ থেকে নিলেন?'}

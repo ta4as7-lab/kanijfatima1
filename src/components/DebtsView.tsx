@@ -85,6 +85,8 @@ import {
   SettleLoanExpenseModal,
 } from './LoanExpenseModals';
 import { SmartSettleModal } from './SmartSettleModal';
+import { SmartTextBox } from './SmartTextBox';
+import { DebtSmartParseResult, smartParseDebt } from '../utils/smartEntry';
 
 type DebtsDialogState =
   | { kind: 'none' }
@@ -245,6 +247,16 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
   const [txSplitParts, setTxSplitParts] = useState<DebtSplitPartDraft[]>(() =>
     createInitialDebtSplitParts(data.settings.lastUsedAccount || 'cash')
   );
+  const [txSmartSnapshot, setTxSmartSnapshot] = useState<{
+    txFriendId: string;
+    txType: DebtTransactionType;
+    txAmount: string;
+    txAccount: CashOrReserveAccountId;
+    txDate: string;
+    txNote: string;
+  } | null>(null);
+  const [txSmartHint, setTxSmartHint] = useState<string>('');
+  const [txSmartUnmatchedName, setTxSmartUnmatchedName] = useState<string>('');
 
   const [expandedSettledPartyIds, setExpandedSettledPartyIds] = useState<Record<string, boolean>>({});
   const [expandedBatchIds, setExpandedBatchIds] = useState<Record<string, boolean>>({});
@@ -307,6 +319,9 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
     setReceiveSplitParts(createInitialDebtSplitParts(data.settings.lastUsedAccount || 'cash'));
     setWriteOffAmtStr('');
     setWriteOffErr('');
+    setTxSmartSnapshot(null);
+    setTxSmartHint('');
+    setTxSmartUnmatchedName('');
   };
 
   const hasLocalInlineDialog =
@@ -484,6 +499,9 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
     setTxError('');
     setTxSplitEnabled(false);
     setTxSplitParts(createInitialDebtSplitParts(defAcc));
+    setTxSmartSnapshot(null);
+    setTxSmartHint('');
+    setTxSmartUnmatchedName('');
     setActiveDialog({ kind: 'tx' });
   };
 
@@ -2779,6 +2797,105 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
               </button>
             </div>
             <form onSubmit={handleSaveTx} className="space-y-3.5">
+              {!editingTx && !editingSplitGroup && (
+                <div className="space-y-1.5">
+                  <SmartTextBox<DebtSmartParseResult>
+                    lang={lang}
+                    placeholder={
+                      isEn
+                        ? 'e.g. Karim ke 500 dhar dilam bkash'
+                        : 'যেমন: করিম কে ৫০০ ধার দিলাম বিকাশ'
+                    }
+                    onParse={async (raw) => {
+                      const known = data.friends.map((f) => f.name);
+                      const res = await smartParseDebt(raw, known);
+                      return { values: res, usedAi: res.usedAi, aiError: res.aiError };
+                    }}
+                    onResult={(vals) => {
+                      if (!txSmartSnapshot) {
+                        setTxSmartSnapshot({
+                          txFriendId,
+                          txType,
+                          txAmount,
+                          txAccount,
+                          txDate,
+                          txNote,
+                        });
+                      }
+                      const parts: string[] = [];
+                      if (vals.direction && vals.direction !== 'store_credit') {
+                        setTxType(vals.direction);
+                        parts.push(txTypeLabel(vals.direction));
+                      } else if (vals.direction === 'store_credit') {
+                        setTxType('took');
+                        parts.push(isEn ? 'Store credit (took)' : 'বাকি (আমি নিয়েছি)');
+                      }
+                      if (vals.personName) {
+                        const match = data.friends.find(
+                          (f) => f.name.toLowerCase() === vals.personName!.toLowerCase()
+                        );
+                        if (match) {
+                          setTxFriendId(match.id);
+                          setTxSmartUnmatchedName('');
+                          parts.push(match.name);
+                        } else {
+                          setTxSmartUnmatchedName(vals.personName);
+                          parts.push(vals.personName);
+                        }
+                      } else {
+                        setTxSmartUnmatchedName('');
+                      }
+                      if (vals.amount && vals.amount > 0) {
+                        setTxAmount(String(vals.amount));
+                        parts.push(formatTaka(vals.amount, { lang }));
+                      }
+                      if (vals.date) {
+                        setTxDate(vals.date);
+                      }
+                      if (vals.account) {
+                        setTxAccount(vals.account);
+                      }
+                      if (vals.note) {
+                        setTxNote(vals.note);
+                      }
+                      setTxError('');
+                      setTxSmartHint(parts.join(' · '));
+                    }}
+                    canUndo={Boolean(txSmartSnapshot)}
+                    onUndo={() => {
+                      if (!txSmartSnapshot) return;
+                      setTxFriendId(txSmartSnapshot.txFriendId);
+                      setTxType(txSmartSnapshot.txType);
+                      setTxAmount(txSmartSnapshot.txAmount);
+                      setTxAccount(txSmartSnapshot.txAccount);
+                      setTxDate(txSmartSnapshot.txDate);
+                      setTxNote(txSmartSnapshot.txNote);
+                      setTxSmartSnapshot(null);
+                      setTxSmartHint('');
+                      setTxSmartUnmatchedName('');
+                    }}
+                    statusLabel={txSmartHint}
+                  />
+                  {txSmartUnmatchedName && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const created = onAddFriend(txSmartUnmatchedName);
+                        setTxFriendId(created.id);
+                        setTxSmartUnmatchedName('');
+                      }}
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-900/25 border border-amber-300 dark:border-amber-700 text-[11px] font-bold text-amber-800 dark:text-amber-200"
+                    >
+                      <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {isEn
+                          ? `Add friend: ${txSmartUnmatchedName}`
+                          : `নতুন বন্ধু যোগ করুন: ${txSmartUnmatchedName}`}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                   {isEn ? 'Friend' : 'বন্ধু'}
