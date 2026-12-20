@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { KeyRound, Loader2, Send, Sparkles, Undo2 } from 'lucide-react';
 import { Language } from '../types';
-import { getGeminiKey, setGeminiKey } from '../utils/smartEntry';
+import { getAiKey, hasAnyAiKey, setAiKey } from '../utils/aiClient';
 
 export interface SmartTextParseResponse<T> {
   values: T;
@@ -40,8 +40,9 @@ export function SmartTextBox<T>({
     aiError?: string;
   } | null>(null);
   const [showKeyPanel, setShowKeyPanel] = useState(false);
-  const [hasKey, setHasKey] = useState<boolean>(() => Boolean(getGeminiKey()));
-  const [keyDraft, setKeyDraft] = useState<string>(() => getGeminiKey());
+  const [hasKey, setHasKey] = useState<boolean>(() => hasAnyAiKey());
+  const [geminiDraft, setGeminiDraft] = useState<string>(() => getAiKey('gemini'));
+  const [groqDraft, setGroqDraft] = useState<string>(() => getAiKey('groq'));
 
   const handleRun = async () => {
     const q = text.trim();
@@ -53,16 +54,16 @@ export function SmartTextBox<T>({
       onResult(res.values);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setMeta({ usedAi: false, aiError: msg.slice(0, 120) });
+      setMeta({ usedAi: false, aiError: msg.slice(0, 160) });
     } finally {
       setLoading(false);
     }
   };
 
   const handleSaveKey = () => {
-    setGeminiKey(keyDraft);
-    const saved = Boolean(getGeminiKey());
-    setHasKey(saved);
+    setAiKey('gemini', geminiDraft);
+    setAiKey('groq', groqDraft);
+    setHasKey(hasAnyAiKey());
     setShowKeyPanel(false);
   };
 
@@ -88,11 +89,12 @@ export function SmartTextBox<T>({
           <button
             type="button"
             onClick={() => {
-              setKeyDraft(getGeminiKey());
+              setGeminiDraft(getAiKey('gemini'));
+              setGroqDraft(getAiKey('groq'));
               setShowKeyPanel((v) => !v);
             }}
-            aria-label={isEn ? 'Gemini API Key' : 'Gemini API কী'}
-            title={isEn ? 'Optional Gemini API Key' : 'ঐচ্ছিক Gemini API কী'}
+            aria-label={isEn ? 'AI API Keys' : 'AI API কী'}
+            title={isEn ? 'Optional AI API Keys (Gemini / Groq)' : 'ঐচ্ছিক AI API কী (Gemini / Groq)'}
             className={`min-h-[44px] min-w-[36px] flex items-center justify-center rounded-xl transition-colors shrink-0 ${
               hasKey
                 ? 'text-emerald-600 dark:text-emerald-400'
@@ -115,27 +117,43 @@ export function SmartTextBox<T>({
 
       {showKeyPanel && (
         <div className="rounded-xl border border-[#ECECF1] dark:border-[#2A2536] bg-[#F6F6F8] dark:bg-[#121018] p-2.5 space-y-2">
-          <div className="flex items-center gap-2">
+          <div className="space-y-1">
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              {isEn ? 'Gemini key (AIza…)' : 'Gemini কী (AIza…)'}
+            </label>
             <input
               type="password"
-              value={keyDraft}
-              onChange={(e) => setKeyDraft(e.target.value)}
-              placeholder="AIza..."
+              value={geminiDraft}
+              onChange={(e) => setGeminiDraft(e.target.value)}
+              placeholder={isEn ? 'Gemini key (AIza…)' : 'Gemini কী (AIza…)'}
               autoComplete="off"
-              className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs text-[#1F2430] dark:text-[#F1EEF5] outline-none focus:ring-2 focus:ring-[#E2136E]"
+              className="w-full min-w-0 min-h-[44px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs text-[#1F2430] dark:text-[#F1EEF5] outline-none focus:ring-2 focus:ring-[#E2136E]"
             />
-            <button
-              type="button"
-              onClick={handleSaveKey}
-              className="min-h-[44px] px-3.5 rounded-xl bg-[#E2136E] text-white text-xs font-bold shrink-0"
-            >
-              {isEn ? 'Save' : 'সেভ'}
-            </button>
           </div>
+          <div className="space-y-1">
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              {isEn ? 'Groq key (gsk_…) — backup' : 'Groq কী (gsk_…) — ব্যাকআপ'}
+            </label>
+            <input
+              type="password"
+              value={groqDraft}
+              onChange={(e) => setGroqDraft(e.target.value)}
+              placeholder={isEn ? 'Groq key (gsk_…) — backup' : 'Groq কী (gsk_…) — ব্যাকআপ'}
+              autoComplete="off"
+              className="w-full min-w-0 min-h-[44px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs text-[#1F2430] dark:text-[#F1EEF5] outline-none focus:ring-2 focus:ring-[#E2136E]"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={handleSaveKey}
+            className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#E2136E] text-white text-xs font-bold shrink-0"
+          >
+            {isEn ? 'Save' : 'সেভ'}
+          </button>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
             {isEn
-              ? 'Optional: paste your free Gemini API key from aistudio.google.com. Saved only on this device.'
-              : 'ঐচ্ছিক: aistudio.google.com থেকে আপনার ফ্রি Gemini API কী দিন। শুধু এই ডিভাইসেই সেভ থাকবে।'}
+              ? 'Optional. Get a free Gemini key at aistudio.google.com and/or a free Groq key at console.groq.com. If one cannot connect, the other is tried automatically. Keys stay only on this device and are not included in backups.'
+              : 'ঐচ্ছিক। aistudio.google.com থেকে ফ্রি Gemini কী এবং/অথবা console.groq.com থেকে ফ্রি Groq কী নিন। একটি সংযোগ না পেলে অন্যটি স্বয়ংক্রিয়ভাবে চেষ্টা করা হয়। কীগুলো শুধু এই ডিভাইসেই থাকে এবং ব্যাকআপে যুক্ত হয় না।'}
           </p>
         </div>
       )}
@@ -175,9 +193,16 @@ export function SmartTextBox<T>({
       )}
 
       {meta?.aiError && (
-        <p className="px-1 text-[10px] text-amber-700 dark:text-amber-300 font-mono break-words">
-          {meta.aiError.slice(0, 120)}
-        </p>
+        <div className="px-1">
+          <p className="text-[11px] text-amber-600">
+            {isEn
+              ? 'AI unavailable, used offline detection.'
+              : 'AI পাওয়া যায়নি, অফলাইন ডিটেকশন ব্যবহার হয়েছে।'}
+          </p>
+          <p className="text-[10px] text-slate-400 dark:text-slate-500 font-mono break-words mt-0.5">
+            {meta.aiError.slice(0, 160)}
+          </p>
+        </div>
       )}
     </div>
   );

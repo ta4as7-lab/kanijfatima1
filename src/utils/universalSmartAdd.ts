@@ -17,10 +17,10 @@ import {
 import { ResolvedBazarCatalog } from './bazarCatalog';
 import { BazarSmartItem, parseBazarLocal } from './bazarSmartAdd';
 import { SmartAddContext, parseLocal } from './smartAdd';
+import { getAiKey, hasAnyAiKey } from './aiClient';
 import {
   callGeminiJson,
   fixNoteSpelling,
-  getGeminiKey,
   normalizeSmartText,
   parseDebtLocal,
   parsePerson,
@@ -150,7 +150,14 @@ function makeKey(prefix: string, idx: number): string {
 }
 
 function sanitizeErrorMessage(msg: string): string {
-  return String(msg || '').replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
+  let out = String(msg || '')
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]')
+    .replace(/gsk_[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
+  const geminiKey = getAiKey('gemini');
+  const groqKey = getAiKey('groq');
+  if (geminiKey) out = out.split(geminiKey).join('[REDACTED]');
+  if (groqKey) out = out.split(groqKey).join('[REDACTED]');
+  return out;
 }
 
 function matchFriend(
@@ -480,7 +487,7 @@ export async function smartParseUniversal(
         (['lent', 'borrowed', 'repay', 'store_credit'].includes(it.intent) && !it.personName)
     );
 
-  if (!unsure || !getGeminiKey()) {
+  if (!unsure || !hasAnyAiKey()) {
     return { items: local, usedAi: false };
   }
 
@@ -618,7 +625,7 @@ export async function smartParseUniversal(
       items: local,
       usedAi: false,
       aiError: true,
-      aiErrorMessage: sanitizeErrorMessage(rawMsg).slice(0, 120),
+      aiErrorMessage: sanitizeErrorMessage(rawMsg).slice(0, 160),
     };
   }
 }

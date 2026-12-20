@@ -1,37 +1,25 @@
 import { CashAccountId } from '../types';
 import { getTodayISO, toEnglishDigits } from './bengali';
 
-const GEMINI_KEY_STORAGE = 'hisab_smart_add_gemini_key';
-const GEMINI_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
-  'gemini-flash-latest',
-] as const;
-const GEMINI_TIMEOUT_MS = 20000;
+import { callAiJson, getAiKey, hasAnyAiKey, setAiKey } from './aiClient';
 
 export function getGeminiKey(): string {
-  try {
-    return (localStorage.getItem(GEMINI_KEY_STORAGE) || '').trim();
-  } catch {
-    return '';
-  }
+  return getAiKey('gemini');
 }
 
 export function setGeminiKey(key: string): void {
-  try {
-    const trimmed = key.trim();
-    if (trimmed) {
-      localStorage.setItem(GEMINI_KEY_STORAGE, trimmed);
-    } else {
-      localStorage.removeItem(GEMINI_KEY_STORAGE);
-    }
-  } catch {
-    /* ignore storage failures */
-  }
+  setAiKey('gemini', key);
 }
 
 function sanitizeErrorMessage(msg: string): string {
-  return String(msg || '').replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
+  let out = String(msg || '')
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]')
+    .replace(/gsk_[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
+  const geminiKey = getAiKey('gemini');
+  const groqKey = getAiKey('groq');
+  if (geminiKey) out = out.split(geminiKey).join('[REDACTED]');
+  if (groqKey) out = out.split(groqKey).join('[REDACTED]');
+  return out;
 }
 
 export function isBengaliScript(s: string): boolean {
@@ -871,91 +859,16 @@ export async function callGeminiJson<T>(
   prompt: string,
   schema?: Record<string, unknown>
 ): Promise<T> {
-  const apiKey = getGeminiKey();
-  if (!apiKey) {
-    throw new Error('No Gemini API key saved');
+  const { text } = await callAiJson(prompt, schema || { type: 'OBJECT' });
+  const cleaned = text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) {
+    throw new Error('Empty AI response');
   }
-
-  const body: Record<string, unknown> = {
-    contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-      ...(schema ? { responseSchema: schema } : {}),
-    },
-  };
-
-  let lastError = 'AI unavailable';
-
-  for (let i = 0; i < GEMINI_MODELS.length; i++) {
-    const model = GEMINI_MODELS[i];
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), GEMINI_TIMEOUT_MS);
-    try {
-      let res: Response;
-      try {
-        res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey,
-            },
-            body: JSON.stringify(body),
-            signal: ctrl.signal,
-          }
-        );
-      } catch {
-        lastError = 'Network/timeout';
-        if (i < GEMINI_MODELS.length - 1) continue;
-        throw new Error(lastError);
-      }
-
-      if (!res.ok) {
-        const ct = res.headers.get('content-type') || '';
-        const errJson = ct.toLowerCase().includes('json')
-          ? await res.json().catch(() => null)
-          : null;
-        const msg = sanitizeErrorMessage(
-          String(errJson?.error?.message || res.statusText || '')
-        ).slice(0, 140);
-        lastError = `HTTP ${res.status}: ${msg}`;
-        if (res.status === 400 || res.status === 403) {
-          throw new Error(lastError);
-        }
-        if ([404, 429, 500, 503].includes(res.status) && i < GEMINI_MODELS.length - 1) {
-          continue;
-        }
-        throw new Error(lastError);
-      }
-
-      const ct = res.headers.get('content-type') || '';
-      if (!ct.toLowerCase().includes('json')) {
-        throw new Error('Unexpected non-JSON response');
-      }
-
-      const json = (await res.json()) as {
-        candidates?: Array<{
-          content?: { parts?: Array<{ text?: string }> };
-        }>;
-      };
-      const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      if (!rawText.trim()) {
-        throw new Error('Empty AI response');
-      }
-      const cleaned = rawText
-        .trim()
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-      return JSON.parse(cleaned) as T;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  throw new Error(lastError);
+  return JSON.parse(cleaned) as T;
 }
 
 const DEBT_GEMINI_SCHEMA: Record<string, unknown> = {
@@ -990,7 +903,7 @@ export async function smartParseDebt(
     !local.personName ||
     local.confidence < 0.85;
 
-  if (!unsure || !getGeminiKey()) {
+  if (!unsure || !hasAnyAiKey()) {
     return local;
   }
 
@@ -1068,7 +981,7 @@ export async function smartParseDebt(
     return {
       ...local,
       usedAi: false,
-      aiError: sanitizeErrorMessage(msg).slice(0, 120),
+      aiError: sanitizeErrorMessage(msg).slice(0, 160),
     };
   }
 }

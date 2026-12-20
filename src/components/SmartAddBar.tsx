@@ -26,11 +26,8 @@ import { formatDigits, formatTaka } from '../utils/bengali';
 import { ResolvedBazarCatalog } from '../utils/bazarCatalog';
 import { toBazarPayload } from '../utils/bazarSmartAdd';
 import { learnMapping } from '../utils/smartAdd';
-import {
-  getGeminiKey,
-  normalizeSmartText,
-  setGeminiKey,
-} from '../utils/smartEntry';
+import { getAiKey, hasAnyAiKey, setAiKey } from '../utils/aiClient';
+import { normalizeSmartText } from '../utils/smartEntry';
 import {
   UniversalIntent,
   UniversalSmartItem,
@@ -181,8 +178,9 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
   const [aiError, setAiError] = useState(false);
   const [aiErrorMessage, setAiErrorMessage] = useState('');
   const [showKeyPanel, setShowKeyPanel] = useState(false);
-  const [hasKey, setHasKey] = useState<boolean>(() => Boolean(getGeminiKey()));
-  const [keyDraft, setKeyDraft] = useState<string>(() => getGeminiKey());
+  const [hasKey, setHasKey] = useState<boolean>(() => hasAnyAiKey());
+  const [geminiDraft, setGeminiDraft] = useState<string>(() => getAiKey('gemini'));
+  const [groqDraft, setGroqDraft] = useState<string>(() => getAiKey('groq'));
 
   const parentOptions = useMemo(
     () => [
@@ -214,17 +212,19 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
       }));
 
   const handleSaveKey = () => {
-    setGeminiKey(keyDraft);
-    setHasKey(Boolean(getGeminiKey()));
+    setAiKey('gemini', geminiDraft);
+    setAiKey('groq', groqDraft);
+    const anySaved = hasAnyAiKey();
+    setHasKey(anySaved);
     setShowKeyPanel(false);
     onNotify(
-      getGeminiKey()
+      anySaved
         ? isEn
-          ? 'Gemini API key saved on this device'
-          : 'Gemini API কী এই ডিভাইসে সেভ হয়েছে'
+          ? 'AI key(s) saved on this device'
+          : 'AI কী এই ডিভাইসে সেভ হয়েছে'
         : isEn
-          ? 'Gemini API key removed'
-          : 'Gemini API কী মুছে ফেলা হয়েছে'
+          ? 'AI keys removed'
+          : 'AI কী মুছে ফেলা হয়েছে'
     );
   };
 
@@ -526,11 +526,12 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
         <button
           type="button"
           onClick={() => {
-            setKeyDraft(getGeminiKey());
+            setGeminiDraft(getAiKey('gemini'));
+            setGroqDraft(getAiKey('groq'));
             setShowKeyPanel((v) => !v);
           }}
-          aria-label={isEn ? 'Gemini API Key' : 'Gemini API কী'}
-          title={isEn ? 'Optional Gemini API Key' : 'ঐচ্ছিক Gemini API কী'}
+          aria-label={isEn ? 'AI API Keys' : 'AI API কী'}
+          title={isEn ? 'Optional AI API Keys (Gemini / Groq)' : 'ঐচ্ছিক AI API কী (Gemini / Groq)'}
           className={`min-h-[44px] min-w-[36px] flex items-center justify-center rounded-xl transition-colors shrink-0 ${
             hasKey
               ? 'text-emerald-600 dark:text-emerald-400'
@@ -556,27 +557,43 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
 
       {showKeyPanel && (
         <div className="mt-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 space-y-2">
-          <div className="flex items-center gap-2">
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              {isEn ? 'Gemini key (AIza…)' : 'Gemini কী (AIza…)'}
+            </label>
             <input
               type="password"
-              value={keyDraft}
-              onChange={(e) => setKeyDraft(e.target.value)}
-              placeholder="AIza..."
+              value={geminiDraft}
+              onChange={(e) => setGeminiDraft(e.target.value)}
+              placeholder={isEn ? 'Gemini key (AIza…)' : 'Gemini কী (AIza…)'}
               autoComplete="off"
-              className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent text-xs outline-none focus:ring-2 focus:ring-[#E2136E]"
+              className="w-full min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent text-xs outline-none focus:ring-2 focus:ring-[#E2136E]"
             />
-            <button
-              type="button"
-              onClick={handleSaveKey}
-              className="min-h-[44px] px-3.5 rounded-xl bg-[#E2136E] text-white text-xs font-bold shrink-0"
-            >
-              {isEn ? 'Save' : 'সেভ'}
-            </button>
           </div>
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              {isEn ? 'Groq key (gsk_…) — backup' : 'Groq কী (gsk_…) — ব্যাকআপ'}
+            </label>
+            <input
+              type="password"
+              value={groqDraft}
+              onChange={(e) => setGroqDraft(e.target.value)}
+              placeholder={isEn ? 'Groq key (gsk_…) — backup' : 'Groq কী (gsk_…) — ব্যাকআপ'}
+              autoComplete="off"
+              className="w-full min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent text-xs outline-none focus:ring-2 focus:ring-[#E2136E]"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={handleSaveKey}
+            className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#E2136E] text-white text-xs font-bold shrink-0"
+          >
+            {isEn ? 'Save' : 'সেভ'}
+          </button>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
             {isEn
-              ? 'Optional: free Gemini API key from aistudio.google.com. Saved only on this device.'
-              : 'ঐচ্ছিক: aistudio.google.com থেকে ফ্রি Gemini API কী। শুধু এই ডিভাইসেই সেভ থাকবে।'}
+              ? 'Optional. Get a free Gemini key at aistudio.google.com and/or a free Groq key at console.groq.com. If one cannot connect, the other is tried automatically. Keys stay only on this device and are not included in backups.'
+              : 'ঐচ্ছিক। aistudio.google.com থেকে ফ্রি Gemini কী এবং/অথবা console.groq.com থেকে ফ্রি Groq কী নিন। একটি সংযোগ না পেলে অন্যটি স্বয়ংক্রিয়ভাবে চেষ্টা করা হয়। কীগুলো শুধু এই ডিভাইসেই থাকে এবং ব্যাকআপে যুক্ত হয় না।'}
           </p>
         </div>
       )}

@@ -11,9 +11,15 @@ import {
   resolveTwoLevelCategory,
 } from './categories';
 import { getTodayISO, toEnglishDigits } from './bengali';
-import { getGeminiKey, setGeminiKey } from './smartEntry';
+import { callAiJson, getAiKey, hasAnyAiKey, setAiKey } from './aiClient';
 
-export { getGeminiKey, setGeminiKey };
+export function getGeminiKey(): string {
+  return getAiKey('gemini');
+}
+
+export function setGeminiKey(key: string): void {
+  setAiKey('gemini', key);
+}
 
 export interface SmartAddItem {
   key: string;
@@ -513,7 +519,7 @@ export function parseLocal(text: string, ctx: SmartAddContext): SmartAddItem[] {
 }
 
 // ----------------------------------------------------------------------------
-// Gemini (direct REST API call from device using user-saved key)
+// AI parsing (delegates to shared aiClient with automatic provider fallback)
 // ----------------------------------------------------------------------------
 
 interface AiRawItem {
@@ -528,47 +534,48 @@ interface AiRawItem {
   note?: string;
 }
 
-const GEMINI_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
-  'gemini-flash-latest',
-] as const;
+const SMART_ADD_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    items: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          amount: { type: 'NUMBER' },
+          parentId: { type: 'STRING' },
+          subId: { type: 'STRING' },
+          newNameBn: { type: 'STRING', nullable: true },
+          newNameEn: { type: 'STRING', nullable: true },
+          emoji: { type: 'STRING', nullable: true },
+          account: { type: 'STRING', enum: ['bkash', 'bank', 'cash'] },
+          date: { type: 'STRING' },
+          note: { type: 'STRING' },
+        },
+        required: ['amount', 'parentId', 'subId', 'account', 'date', 'note'],
+      },
+    },
+  },
+  required: ['items'],
+};
 
-function sanitizeErrorMessage(msg: string, apiKey?: string): string {
-  let out = String(msg || '').replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
-  if (apiKey) out = out.split(apiKey).join('[REDACTED]');
+function sanitizeErrorMessage(msg: string): string {
+  let out = String(msg || '')
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]')
+    .replace(/gsk_[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
+  const geminiKey = getAiKey('gemini');
+  const groqKey = getAiKey('groq');
+  if (geminiKey) out = out.split(geminiKey).join('[REDACTED]');
+  if (groqKey) out = out.split(groqKey).join('[REDACTED]');
   return out;
-}
-
-function buildDiagnosticError(
-  url: string,
-  status: number,
-  contentType: string,
-  rawBody: string,
-  apiKey?: string
-): string {
-  let host = 'unknown';
-  try {
-    host = new URL(url, 'https://invalid.local').host;
-  } catch {
-    host = 'unknown';
-  }
-  const ct = (contentType || 'unknown').split(';')[0].trim() || 'unknown';
-  const snippet = sanitizeErrorMessage(rawBody, apiKey)
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 80);
-  return `${host} · HTTP ${status} · ${ct} · ${snippet || 'empty'}`;
 }
 
 export async function parseWithGemini(
   text: string,
   ctx: SmartAddContext
 ): Promise<SmartAddItem[]> {
-  const apiKey = getGeminiKey();
-  if (!apiKey) {
-    throw new Error('generativelanguage.googleapis.com · HTTP 0 · local · No API key saved');
+  if (!hasAnyAiKey()) {
+    throw new Error('No AI key saved');
   }
 
   const cands = buildCandidates(ctx);
@@ -601,110 +608,49 @@ export async function parseWithGemini(
     `Input: ${JSON.stringify(text)}`,
   ].join('\n');
 
-  const body = {
-    contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-    },
-  };
-
   const validParents = new Set([
     ...PARENT_CATEGORIES.filter((p) => !p.isSystem && p.id !== 'savings').map((p) => p.id),
     ...ctx.customParents.map((p) => p.id),
   ]);
 
-  let lastError = 'generativelanguage.googleapis.com · HTTP 0 · network · Network/timeout';
+  const { text: aiText } = await callAiJson(prompt, SMART_ADD_SCHEMA);
+  const cleaned = aiText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const json = (cleaned ? JSON.parse(cleaned) : {}) as { items?: AiRawItem[] };
 
-  for (let i = 0; i < GEMINI_MODELS.length; i++) {
-    const model = GEMINI_MODELS[i];
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 20000);
-    try {
-      let res: Response;
-      try {
-        res = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-          },
-          body: JSON.stringify(body),
-          signal: ctrl.signal,
-        });
-      } catch {
-        lastError = buildDiagnosticError(url, 0, 'network', 'Network/timeout', apiKey);
-        if (i < GEMINI_MODELS.length - 1) continue;
-        throw new Error(lastError);
-      }
-
-      const contentType = res.headers.get('content-type') || '';
-
-      if (!res.ok) {
-        const rawErr = await res.text().catch(() => '');
-        lastError = buildDiagnosticError(url, res.status, contentType, rawErr, apiKey);
-        if (res.status === 400 || res.status === 403) {
-          throw new Error(lastError);
-        }
-        if ([404, 429, 500, 503].includes(res.status) && i < GEMINI_MODELS.length - 1) {
-          continue;
-        }
-        throw new Error(lastError);
-      }
-
-      if (!contentType.toLowerCase().includes('json')) {
-        const rawText = await res.text().catch(() => '');
-        throw new Error(buildDiagnosticError(url, res.status, contentType, rawText, apiKey));
-      }
-
-      const rawJson = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const aiText = rawJson?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      const cleaned = aiText
-        .trim()
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-      const json = (cleaned ? JSON.parse(cleaned) : {}) as { items?: AiRawItem[] };
-
-      const out: SmartAddItem[] = [];
-      (json.items || []).forEach((it, idx) => {
-        const amount = Number(it.amount);
-        if (!Number.isFinite(amount) || amount <= 0) return;
-        const parentId = validParents.has(String(it.parentId)) ? String(it.parentId) : 'others';
-        const subExists = cands.some((c) => c.parentId === parentId && c.subId === it.subId);
-        const wantsNew = !subExists && Boolean((it.newNameBn || it.newNameEn || '').trim());
-        const acc =
-          (['bkash', 'bank', 'cash'] as const).find((a) => a === it.account) || ctx.defaultAccount;
-        const date = /^\d{4}-\d{2}-\d{2}$/.test(String(it.date)) ? String(it.date) : getTodayISO();
-        out.push({
-          key: `ai${idx}_${Date.now()}`,
-          amount,
-          parentId,
-          subId: subExists ? String(it.subId) : wantsNew ? '' : 'general',
-          isNew: wantsNew,
-          newNameBn: (it.newNameBn || it.newNameEn || '').trim(),
-          newNameEn: (it.newNameEn || it.newNameBn || '').trim(),
-          newEmoji: (it.emoji || '').trim().slice(0, 4),
-          account: acc,
-          date,
-          note: capitalize((it.note || '').trim()),
-          confidence: wantsNew ? 0.7 : 0.85,
-          source: 'ai',
-        });
-      });
-      return out;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  throw new Error(lastError);
+  const out: SmartAddItem[] = [];
+  (json.items || []).forEach((it, idx) => {
+    const amount = Number(it.amount);
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    const parentId = validParents.has(String(it.parentId)) ? String(it.parentId) : 'others';
+    const subExists = cands.some((c) => c.parentId === parentId && c.subId === it.subId);
+    const wantsNew = !subExists && Boolean((it.newNameBn || it.newNameEn || '').trim());
+    const acc =
+      (['bkash', 'bank', 'cash'] as const).find((a) => a === it.account) || ctx.defaultAccount;
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(it.date)) ? String(it.date) : getTodayISO();
+    out.push({
+      key: `ai${idx}_${Date.now()}`,
+      amount,
+      parentId,
+      subId: subExists ? String(it.subId) : wantsNew ? '' : 'general',
+      isNew: wantsNew,
+      newNameBn: (it.newNameBn || it.newNameEn || '').trim(),
+      newNameEn: (it.newNameEn || it.newNameBn || '').trim(),
+      newEmoji: (it.emoji || '').trim().slice(0, 4),
+      account: acc,
+      date,
+      note: capitalize((it.note || '').trim()),
+      confidence: wantsNew ? 0.7 : 0.85,
+      source: 'ai',
+    });
+  });
+  return out;
 }
 
-/** Local parse first; calls the server Gemini endpoint if local is unsure or has low confidence. */
+/** Local parse first; calls the AI client with provider fallback if local is unsure or has low confidence. */
 export async function smartParse(
   text: string,
   ctx: SmartAddContext
@@ -716,7 +662,7 @@ export async function smartParse(
 }> {
   const local = parseLocal(text, ctx);
   const unsure = local.length === 0 || local.some((i) => i.confidence < 0.8);
-  if (unsure) {
+  if (unsure && hasAnyAiKey()) {
     try {
       const ai = await parseWithGemini(text, ctx);
       if (ai.length) return { items: ai, usedAi: true };
