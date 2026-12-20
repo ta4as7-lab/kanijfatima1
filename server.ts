@@ -680,13 +680,73 @@ Return JSON with format:
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
 
+    const parseGeminiVersion = (id: string): [number, number] => {
+      const m = /gemini-(\d+)(?:\.(\d+))?/i.exec(id);
+      if (!m) return [0, 0];
+      return [Number(m[1]) || 0, Number(m[2]) || 0];
+    };
+
+    const discoverLatestGeminiModelOnServer = async (
+      excludeIds: Set<string>
+    ): Promise<string | null> => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12_000);
+      try {
+        const listRes = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+          method: 'GET',
+          headers: { 'x-goog-api-key': key },
+          signal: ctrl.signal,
+        });
+        if (!listRes.ok) return null;
+        const data = (await listRes.json()) as {
+          models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+        };
+        const usable = (Array.isArray(data?.models) ? data.models : [])
+          .filter(
+            (m) =>
+              typeof m?.name === 'string' &&
+              Array.isArray(m.supportedGenerationMethods) &&
+              m.supportedGenerationMethods.includes('generateContent')
+          )
+          .map((m) => String(m.name).replace(/^models\//i, '').trim())
+          .filter(
+            (id) =>
+              Boolean(id) &&
+              !excludeIds.has(id) &&
+              isAllowedGeminiModel(id) &&
+              !/embedding|imagen|veo|tts|audio|live|aqa|robotics|computer-use|image-generation/i.test(id)
+          );
+        if (!usable.length) return null;
+        const flashPool = usable.filter((id) => /flash/i.test(id));
+        const pool = flashPool.length ? flashPool : usable;
+        pool.sort((a, b) => {
+          const [aMaj, aMin] = parseGeminiVersion(a);
+          const [bMaj, bMin] = parseGeminiVersion(b);
+          if (aMaj !== bMaj) return bMaj - aMaj;
+          if (aMin !== bMin) return bMin - aMin;
+          const aUnstable = /-(exp|preview)/i.test(a) ? 1 : 0;
+          const bUnstable = /-(exp|preview)/i.test(b) ? 1 : 0;
+          if (aUnstable !== bUnstable) return aUnstable - bUnstable;
+          return a.length - b.length;
+        });
+        return pool[0] || null;
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
     const startedAt = Date.now();
     let lastErr: unknown = null;
+    const triedModels = new Set<string>();
+    let discoveryAttempted = false;
+    const queue = [...models];
 
     const invokeModel = async (
       model: string,
       useSchema: boolean,
-      useThinkingMinimal: boolean
+      useGenerationConfig: boolean
     ): Promise<string> => {
       const responseFormat: {
         type: 'text';
@@ -697,12 +757,20 @@ Return JSON with format:
           ? { type: 'text', mime_type: 'application/json', schema: normalizedSchema }
           : { type: 'text', mime_type: 'application/json' };
 
+      const wantsMinimalThinking = /^gemini-(?:3\.5|3|4|helium)/i.test(model);
       const params: Parameters<typeof ai.interactions.create>[0] = {
         model,
         input: prompt,
         response_format: responseFormat,
         store: false,
-        ...(useThinkingMinimal ? { generation_config: { thinking_level: 'minimal' } } : {}),
+        ...(useGenerationConfig
+          ? {
+              generation_config: {
+                max_output_tokens: 400,
+                ...(wantsMinimalThinking ? { thinking_level: 'minimal' } : {}),
+              },
+            }
+          : {}),
       };
 
       let timer: ReturnType<typeof setTimeout> | null = null;
@@ -725,30 +793,36 @@ Return JSON with format:
       }
     };
 
-    for (const model of models) {
+    for (let qIdx = 0; qIdx < queue.length; qIdx++) {
+      const model = queue[qIdx];
+      triedModels.add(model);
       const useSchema = hasUsableSchema && model !== 'gemini-helium';
-      const wantsMinimalThinking = /^gemini-(?:3\.5|3|4|helium)/i.test(model);
 
       for (let attempt = 0; attempt <= 1; attempt++) {
         try {
           let text: string;
           try {
-            text = await invokeModel(model, useSchema, wantsMinimalThinking);
+            text = await invokeModel(model, useSchema, true);
           } catch (innerErr) {
             const st = getStatusCode(innerErr);
             const msg = innerErr instanceof Error ? innerErr.message : '';
             const isKeyErr = /api[\s_-]?key|invalid[\s_-]?key|unauthorized/i.test(msg);
-            if (st === 400 && !isKeyErr && (wantsMinimalThinking || useSchema)) {
+            if (st === 400 && !isKeyErr) {
+              // Retry once without optional generation_config / schema fields
               text = await invokeModel(model, false, false);
             } else {
               throw innerErr;
             }
           }
 
+          const autoSwitchedFrom =
+            requestedRaw && requestedRaw !== model ? requestedRaw : undefined;
+
           res.status(200).json({
             text,
             provider: 'gemini',
             model,
+            ...(autoSwitchedFrom ? { autoSwitchedFrom } : {}),
             elapsedMs: Date.now() - startedAt,
           });
           return;
@@ -757,6 +831,8 @@ Return JSON with format:
           const status = getStatusCode(err);
           const msg = err instanceof Error ? err.message : '';
           const isTimeout = /timed out|timeout/i.test(msg);
+          const isModelMissing =
+            status === 404 || /no longer available|model not found/i.test(msg);
           const retryable = status === 429 || status === 500 || status === 503 || status === null || isTimeout;
 
           if (status === 400 || status === 401 || status === 403) {
@@ -765,8 +841,15 @@ Return JSON with format:
             });
             return;
           }
-          if (status === 404) {
-            // Try next fallback model immediately
+          if (isModelMissing) {
+            // Immediately discover the newest available generateContent flash model on the server on 404
+            if (!discoveryAttempted) {
+              discoveryAttempted = true;
+              const discovered = await discoverLatestGeminiModelOnServer(triedModels);
+              if (discovered && !queue.includes(discovered)) {
+                queue.splice(qIdx + 1, 0, discovered);
+              }
+            }
             break;
           }
           if (retryable && attempt === 0) {

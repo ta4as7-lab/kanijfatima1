@@ -14,13 +14,17 @@ export function hasAnyAiKey(): boolean {
 }
 
 const MODEL_STORAGE = 'hisab_smart_add_gemini_model';
-export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5';
 
 export function getGeminiModel(): string {
   try {
     const saved = (localStorage.getItem(MODEL_STORAGE) || '').trim();
     const clean = saved.replace(/^models\//i, '');
-    if (!clean || /^gemini-(?:1\.5|2\.0)\b/i.test(clean) || /^gemini-pro\b/i.test(clean)) {
+    if (
+      !clean ||
+      /^gemini-(?:1\.5|2\.0|2\.5-flash)\b/i.test(clean) ||
+      /^gemini-pro\b/i.test(clean)
+    ) {
       return DEFAULT_GEMINI_MODEL;
     }
     return clean;
@@ -77,6 +81,9 @@ function formatHttpError(url: string, status: number, rawMessage: string, elapse
     return `Quota or rate limit (429) · ${host} · ${took} · HTTP ${status}${suffix}`;
   }
   if (status === 404) {
+    if (/model|no longer available|not found.*models\//i.test(detail)) {
+      return `Model not found (404) · ${host} · ${took} · HTTP ${status}${suffix}`;
+    }
     return `Server endpoint not reachable · ${host} · ${took} · HTTP ${status}${suffix}`;
   }
   if (status === 400 && /api[\s_-]?key|invalid[\s_-]?key|unauthorized/i.test(detail)) {
@@ -218,7 +225,14 @@ export async function callAiJson(
     const usedModel = typeof json.model === 'string' && json.model ? json.model : configuredModel;
     lastUsedAiModel = usedModel;
     const autoSwitchedFrom =
-      configuredModel && usedModel && configuredModel !== usedModel ? configuredModel : undefined;
+      typeof json.autoSwitchedFrom === 'string' && json.autoSwitchedFrom
+        ? json.autoSwitchedFrom
+        : configuredModel && usedModel && configuredModel !== usedModel
+          ? configuredModel
+          : undefined;
+    if (autoSwitchedFrom && usedModel) {
+      setGeminiModel(usedModel);
+    }
     return {
       text: String(json.text).replace(/```json|```/g, '').trim(),
       provider: 'gemini',
