@@ -36,7 +36,25 @@ export interface SmartAddContext {
   defaultAccount: CashAccountId;
 }
 
+const GEMINI_KEY_STORAGE = 'hisab_smart_add_gemini_key';
 const LEARN_STORAGE = 'hisab_smart_add_learned';
+
+export function getGeminiKey(): string {
+  try {
+    return localStorage.getItem(GEMINI_KEY_STORAGE) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setGeminiKey(key: string): void {
+  try {
+    if (key.trim()) localStorage.setItem(GEMINI_KEY_STORAGE, key.trim());
+    else localStorage.removeItem(GEMINI_KEY_STORAGE);
+  } catch {
+    /* ignore */
+  }
+}
 
 type Learned = Record<string, { parentId: string; subId: string }>;
 
@@ -309,8 +327,10 @@ export function parseLocal(text: string, ctx: SmartAddContext): SmartAddItem[] {
 }
 
 // ----------------------------------------------------------------------------
-// Gemini (server-side proxy route using process.env.GEMINI_API_KEY)
+// Gemini (direct device-side fetch using user's own key from localStorage)
 // ----------------------------------------------------------------------------
+
+const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest'];
 
 interface AiRawItem {
   amount?: number;
@@ -324,10 +344,23 @@ interface AiRawItem {
   note?: string;
 }
 
+function sanitizeErrorMessage(msg: string, apiKey: string): string {
+  let out = msg;
+  if (apiKey) out = out.split(apiKey).join('[REDACTED]');
+  out = out.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
+  return out;
+}
+
 export async function parseWithGemini(
   text: string,
-  ctx: SmartAddContext
+  ctx: SmartAddContext,
+  apiKey?: string
 ): Promise<SmartAddItem[]> {
+  const key = (apiKey ?? getGeminiKey()).trim();
+  if (!key) {
+    throw new Error('HTTP 400: API key is required');
+  }
+
   const cands = buildCandidates(ctx);
   const parentList = [
     ...PARENT_CATEGORIES.filter((p) => !p.isSystem && p.id !== 'savings').map(
@@ -345,74 +378,137 @@ export async function parseWithGemini(
     return `${c.parentId}/${c.subId} = ${def?.nameEn || c.subId} / ${def?.nameBn || ''}`;
   });
 
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 20000);
-  try {
-    let res: Response;
+  const prompt = `You parse personal expense sentences (Bengali, English or mixed) for a budgeting app in Bangladesh (currency Taka).
+Today is ${getTodayISO()}. Split the text into one item per expense.
+For each item return: amount (number, Taka), parentId, subId, account (bkash|bank|cash), date (YYYY-MM-DD), note (short, in the user's language).
+Rules:
+- Prefer an EXISTING parentId and subId from the lists below. Use subId "general" if only the parent fits.
+- If no sub-category fits well, keep the best parentId, set subId to "" and fill newNameBn, newNameEn and a single emoji.
+- account defaults to ${ctx.defaultAccount}. date defaults to today.
+- Ignore text that is not an expense.
+
+PARENT CATEGORIES:
+${parentList.join('\n')}
+
+SUB-CATEGORIES (parentId/subId = English / Bengali):
+${subList.join('\n')}
+
+TEXT:
+${text}`;
+
+  const body = {
+    contents: [
+      {
+        parts: [{ text: prompt }],
+      },
+    ],
+    generationConfig: {
+      responseMimeType: 'application/json',
+    },
+  };
+
+  let lastError: Error = new Error('Network/timeout');
+
+  for (const model of GEMINI_MODELS) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
     try {
-      res = await fetch('/api/smart-add/parse', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text,
-          parentList,
-          subList,
-          defaultAccount: ctx.defaultAccount,
-          todayIso: getTodayISO(),
-        }),
-        signal: ctrl.signal,
-      });
-    } catch {
-      throw new Error('Network/timeout');
-    }
+      let res: Response;
+      try {
+        res = await fetch(
+          'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': key,
+            },
+            body: JSON.stringify(body),
+            signal: ctrl.signal,
+          }
+        );
+      } catch {
+        lastError = new Error('Network/timeout');
+        continue;
+      }
 
-    if (!res.ok) {
-      const json = await res.json().catch(() => null);
-      const errMsg =
-        typeof json?.error === 'string'
-          ? json.error
-          : json?.error?.message || '';
-      throw new Error(`HTTP ${res.status}: ${errMsg}`);
-    }
+      if (!res.ok) {
+        const ct = res.headers.get('content-type') || '';
+        const errJson = ct.toLowerCase().includes('json')
+          ? await res.json().catch(() => null)
+          : null;
+        const msg = sanitizeErrorMessage(String(errJson?.error?.message || ''), key);
+        const err = new Error(`HTTP ${res.status}: ${msg}`);
+        if (res.status === 400 || res.status === 403) {
+          throw err;
+        }
+        if ([404, 429, 500, 503].includes(res.status)) {
+          lastError = err;
+          continue;
+        }
+        throw err;
+      }
 
-    const json = (await res.json()) as { items?: AiRawItem[] };
-    const validParents = new Set([
-      ...PARENT_CATEGORIES.filter((p) => !p.isSystem && p.id !== 'savings').map((p) => p.id),
-      ...ctx.customParents.map((p) => p.id),
-    ]);
-    const out: SmartAddItem[] = [];
-    (json.items || []).forEach((it, idx) => {
-      const amount = Number(it.amount);
-      if (!Number.isFinite(amount) || amount <= 0) return;
-      const parentId = validParents.has(String(it.parentId)) ? String(it.parentId) : 'others';
-      const subExists = cands.some((c) => c.parentId === parentId && c.subId === it.subId);
-      const wantsNew = !subExists && Boolean((it.newNameBn || it.newNameEn || '').trim());
-      const acc =
-        (['bkash', 'bank', 'cash'] as const).find((a) => a === it.account) || ctx.defaultAccount;
-      const date = /^\d{4}-\d{2}-\d{2}$/.test(String(it.date)) ? String(it.date) : getTodayISO();
-      out.push({
-        key: `ai${idx}_${Date.now()}`,
-        amount,
-        parentId,
-        subId: subExists ? String(it.subId) : wantsNew ? '' : 'general',
-        isNew: wantsNew,
-        newNameBn: (it.newNameBn || it.newNameEn || '').trim(),
-        newNameEn: (it.newNameEn || it.newNameBn || '').trim(),
-        newEmoji: (it.emoji || '').trim().slice(0, 4),
-        account: acc,
-        date,
-        note: capitalize((it.note || '').trim()),
-        confidence: wantsNew ? 0.7 : 0.85,
-        source: 'ai',
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.toLowerCase().includes('json')) {
+        throw new Error('Unexpected non-JSON response');
+      }
+
+      const data = await res.json();
+      const rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+      const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(cleaned);
+      } catch {
+        parsed = { items: [] };
+      }
+      const rawItems: AiRawItem[] = Array.isArray(parsed)
+        ? (parsed as AiRawItem[])
+        : Array.isArray((parsed as { items?: unknown })?.items)
+          ? ((parsed as { items: AiRawItem[] }).items)
+          : [];
+
+      const validParents = new Set([
+        ...PARENT_CATEGORIES.filter((p) => !p.isSystem && p.id !== 'savings').map((p) => p.id),
+        ...ctx.customParents.map((p) => p.id),
+      ]);
+      const out: SmartAddItem[] = [];
+      rawItems.forEach((it, idx) => {
+        const amount = Number(it.amount);
+        if (!Number.isFinite(amount) || amount <= 0) return;
+        const parentId = validParents.has(String(it.parentId)) ? String(it.parentId) : 'others';
+        const subExists = cands.some((c) => c.parentId === parentId && c.subId === it.subId);
+        const wantsNew = !subExists && Boolean((it.newNameBn || it.newNameEn || '').trim());
+        const acc =
+          (['bkash', 'bank', 'cash'] as const).find((a) => a === it.account) || ctx.defaultAccount;
+        const date = /^\d{4}-\d{2}-\d{2}$/.test(String(it.date)) ? String(it.date) : getTodayISO();
+        out.push({
+          key: `ai${idx}_${Date.now()}`,
+          amount,
+          parentId,
+          subId: subExists ? String(it.subId) : wantsNew ? '' : 'general',
+          isNew: wantsNew,
+          newNameBn: (it.newNameBn || it.newNameEn || '').trim(),
+          newNameEn: (it.newNameEn || it.newNameBn || '').trim(),
+          newEmoji: (it.emoji || '').trim().slice(0, 4),
+          account: acc,
+          date,
+          note: capitalize((it.note || '').trim()),
+          confidence: wantsNew ? 0.7 : 0.85,
+          source: 'ai',
+        });
       });
-    });
-    return out;
-  } finally {
-    clearTimeout(timer);
+      return out;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+
+  throw lastError;
 }
 
-/** Local parse first; AI via server route if local is unsure or has low confidence. */
+/** Local parse first; calls Gemini directly from the device if a user key is saved and local is unsure. */
 export async function smartParse(
   text: string,
   ctx: SmartAddContext
@@ -423,17 +519,19 @@ export async function smartParse(
   aiErrorMessage?: string;
 }> {
   const local = parseLocal(text, ctx);
+  const key = getGeminiKey().trim();
   const unsure = local.length === 0 || local.some((i) => i.confidence < 0.8);
-  if (unsure) {
+  if (key && unsure) {
     try {
-      const ai = await parseWithGemini(text, ctx);
+      const ai = await parseWithGemini(text, ctx, key);
       if (ai.length) return { items: ai, usedAi: true };
     } catch (err: unknown) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
       return {
         items: local,
         usedAi: false,
         aiError: true,
-        aiErrorMessage: err instanceof Error ? err.message : String(err),
+        aiErrorMessage: sanitizeErrorMessage(rawMsg, key),
       };
     }
   }
