@@ -17,7 +17,6 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
-  KeyRound,
   Languages,
   Loader2,
   Lock,
@@ -47,10 +46,7 @@ import { openReportLinkExternally } from '../utils/reportLinkOpener';
 import { isNativeCapacitor } from '../utils/notifications';
 import {
   DEFAULT_GEMINI_MODEL,
-  getAiKey,
   getGeminiModel,
-  hasAnyAiKey,
-  setAiKey,
   setGeminiModel,
   testAiConnection,
 } from '../utils/aiClient';
@@ -319,43 +315,27 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
   } | null>(null);
   const [showCopyBackupFallback, setShowCopyBackupFallback] = useState(false);
 
-  // Smart Add AI key & connection test state (stored only in localStorage, excluded from backups)
-  const [aiGeminiDraft, setAiGeminiDraft] = useState<string>(() => getAiKey('gemini'));
-  const [aiGroqDraft, setAiGroqDraft] = useState<string>(() => getAiKey('groq'));
+  // Smart Add AI model & connection test state (runs server-side via /api/ai/json)
   const [aiModelDraft, setAiModelDraft] = useState<string>(() => getGeminiModel());
-  const [aiHasKey, setAiHasKey] = useState<boolean>(() => hasAnyAiKey());
   const [aiTesting, setAiTesting] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{
     ok: boolean;
     message: string;
   } | null>(null);
 
-  const handleSaveAiKeys = () => {
-    setAiKey('gemini', aiGeminiDraft);
-    setAiKey('groq', aiGroqDraft);
+  const handleSaveAiModel = () => {
     setGeminiModel(aiModelDraft);
     setAiModelDraft(getGeminiModel());
-    const saved = hasAnyAiKey();
-    setAiHasKey(saved);
     setAiTestResult(null);
     onNotify?.(
-      saved
-        ? isEn
-          ? 'AI settings saved on this device'
-          : 'AI সেটিংস এই ডিভাইসে সেভ হয়েছে'
-        : isEn
-          ? 'AI keys removed'
-          : 'AI কী মুছে ফেলা হয়েছে'
+      isEn
+        ? 'AI model preference saved'
+        : 'AI মডেল সেটিং সেভ হয়েছে'
     );
   };
 
   const handleTestAiConnection = async () => {
     if (aiTesting) return;
-    if (aiGeminiDraft.trim() !== getAiKey('gemini') || aiGroqDraft.trim() !== getAiKey('groq')) {
-      setAiKey('gemini', aiGeminiDraft);
-      setAiKey('groq', aiGroqDraft);
-      setAiHasKey(hasAnyAiKey());
-    }
     const cleanModel = aiModelDraft.trim().replace(/^models\//i, '') || DEFAULT_GEMINI_MODEL;
     if (cleanModel !== getGeminiModel()) {
       setGeminiModel(cleanModel);
@@ -364,7 +344,6 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
     setAiTestResult(null);
     try {
       const res = await testAiConnection();
-      // Sync model field in case 404 auto-recovery discovered and saved a newer model
       setAiModelDraft(getGeminiModel());
       setAiTestResult({ ok: res.ok, message: res.message });
     } finally {
@@ -2575,66 +2554,25 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
             )}
           </div>
 
-          {/* Smart Add AI Keys & Connection Test */}
+          {/* Smart Add AI Model & Connection Test */}
           <div className="p-3.5 rounded-[18px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <KeyRound
-                  className={`w-5 h-5 shrink-0 ${
-                    aiHasKey
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-[#E2136E] dark:text-[#FF4D94]'
-                  }`}
-                />
+                <Sparkles className="w-5 h-5 shrink-0 text-[#E2136E] dark:text-[#FF4D94]" />
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5]">
                     {isEn ? 'Smart Add AI' : 'স্মার্ট অ্যাড AI'}
                   </p>
                   <p className="text-xs text-[#7A8190] dark:text-slate-400">
                     {isEn
-                      ? 'Sent directly to Gemini/Groq from this device. Excluded from backups.'
-                      : 'সরাসরি এই ডিভাইস থেকে Gemini/Groq-এ পাঠানো হয়। ব্যাকআপে যুক্ত হয় না।'}
+                      ? 'Powered automatically through the server with instant offline fallback.'
+                      : 'স্বয়ংক্রিয়ভাবে সার্ভারের মাধ্যমে কাজ করে, সাথে দ্রুত অফলাইন ব্যাকআপ থাকে।'}
                   </p>
                 </div>
               </div>
-              <span
-                className={`text-[11px] font-bold shrink-0 ${
-                  aiHasKey
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-slate-400 dark:text-slate-500'
-                }`}
-              >
-                {aiHasKey ? (isEn ? 'Saved' : 'সেভ আছে') : isEn ? 'Not set' : 'নেই'}
-              </span>
             </div>
 
             <div className="space-y-2">
-              <div className="space-y-1">
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                  {isEn ? 'Gemini key (AIza…)' : 'Gemini কী (AIza…)'}
-                </label>
-                <input
-                  type="password"
-                  value={aiGeminiDraft}
-                  onChange={(e) => setAiGeminiDraft(e.target.value)}
-                  placeholder={isEn ? 'Gemini key (AIza…)' : 'Gemini কী (AIza…)'}
-                  autoComplete="off"
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                  {isEn ? 'Groq key (gsk_…) — backup' : 'Groq কী (gsk_…) — ব্যাকআপ'}
-                </label>
-                <input
-                  type="password"
-                  value={aiGroqDraft}
-                  onChange={(e) => setAiGroqDraft(e.target.value)}
-                  placeholder={isEn ? 'Groq key (gsk_…) — backup' : 'Groq কী (gsk_…) — ব্যাকআপ'}
-                  autoComplete="off"
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
-                />
-              </div>
               <div className="space-y-1">
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
                   {isEn ? 'AI model' : 'AI মডেল'}
@@ -2654,7 +2592,7 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
             <div className="flex flex-wrap gap-2 pt-0.5">
               <button
                 type="button"
-                onClick={handleSaveAiKeys}
+                onClick={handleSaveAiModel}
                 className="min-h-[40px] px-4 rounded-xl bg-gradient-to-r from-[#E2136E] to-[#FF4D94] text-xs font-bold text-white whitespace-nowrap"
               >
                 {isEn ? 'Save' : 'সংরক্ষণ'}

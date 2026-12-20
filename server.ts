@@ -559,6 +559,231 @@ Return JSON with format:
     }
   });
 
+  const JSON_SCHEMA_TYPES = new Set([
+    'object',
+    'array',
+    'string',
+    'number',
+    'integer',
+    'boolean',
+    'null',
+  ]);
+
+  const normalizeJsonSchema = (node: unknown): unknown => {
+    if (Array.isArray(node)) {
+      return node.map((item) => normalizeJsonSchema(item));
+    }
+    if (!node || typeof node !== 'object') {
+      return node;
+    }
+    const src = node as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    const isNullable = src.nullable === true;
+
+    for (const [k, v] of Object.entries(src)) {
+      if (k === 'nullable') continue;
+      if (k === 'type' && typeof v === 'string') {
+        const lower = v.trim().toLowerCase();
+        if (JSON_SCHEMA_TYPES.has(lower)) {
+          out.type = isNullable && lower !== 'null' ? [lower, 'null'] : lower;
+        }
+        continue;
+      }
+      if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+        const props: Record<string, unknown> = {};
+        for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+          props[pk] = normalizeJsonSchema(pv);
+        }
+        out.properties = props;
+        continue;
+      }
+      if (k === 'items') {
+        out.items = normalizeJsonSchema(v);
+        continue;
+      }
+      if (k === 'anyOf' || k === 'oneOf' || k === 'allOf') {
+        out[k] = Array.isArray(v) ? v.map((item) => normalizeJsonSchema(item)) : v;
+        continue;
+      }
+      out[k] = v;
+    }
+
+    if (out.type === 'object' && out.properties && typeof out.properties === 'object') {
+      if (Object.keys(out.properties as Record<string, unknown>).length === 0) {
+        delete out.properties;
+      }
+    }
+    return out;
+  };
+
+  const isAllowedGeminiModel = (name: string): boolean => {
+    if (!/^[a-zA-Z0-9._-]{1,80}$/.test(name)) return false;
+    if (/^gemini-(?:1\.5|2\.0)\b/i.test(name)) return false;
+    if (/^gemini-pro\b/i.test(name)) return false;
+    return true;
+  };
+
+  app.options('/api/ai/json', (req, res) => {
+    applyApiCors(req, res);
+    res.status(204).end();
+  });
+
+  app.post('/api/ai/json', async (req, res) => {
+    applyApiCors(req, res);
+
+    const key = process.env.GEMINI_API_KEY?.trim();
+    if (!key) {
+      res.status(503).json({ error: 'Gemini API key is not configured on the server' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      prompt?: unknown;
+      schema?: unknown;
+      model?: unknown;
+    };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt) {
+      res.status(400).json({ error: 'Prompt is required' });
+      return;
+    }
+    if (prompt.length > 16_000) {
+      res.status(400).json({ error: 'Prompt is too long' });
+      return;
+    }
+
+    const requestedRaw =
+      typeof body.model === 'string' ? body.model.trim().replace(/^models\//i, '') : '';
+    const models: string[] = [];
+    if (requestedRaw && isAllowedGeminiModel(requestedRaw)) {
+      models.push(requestedRaw);
+    }
+    for (const fallback of ['gemini-3.5-flash-lite', 'gemini-helium']) {
+      if (!models.includes(fallback)) models.push(fallback);
+    }
+
+    const normalizedSchema =
+      body.schema && typeof body.schema === 'object' && !Array.isArray(body.schema)
+        ? (normalizeJsonSchema(body.schema) as Record<string, unknown>)
+        : null;
+    const hasUsableSchema = Boolean(
+      normalizedSchema &&
+        typeof normalizedSchema.type === 'string' &&
+        (normalizedSchema.type !== 'object' ||
+          (normalizedSchema.properties &&
+            typeof normalizedSchema.properties === 'object' &&
+            Object.keys(normalizedSchema.properties as Record<string, unknown>).length > 0))
+    );
+
+    const ai = new GoogleGenAI({
+      apiKey: key,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const startedAt = Date.now();
+    let lastErr: unknown = null;
+
+    const invokeModel = async (
+      model: string,
+      useSchema: boolean,
+      useThinkingMinimal: boolean
+    ): Promise<string> => {
+      const responseFormat: {
+        type: 'text';
+        mime_type: string;
+        schema?: Record<string, unknown>;
+      } =
+        useSchema && normalizedSchema
+          ? { type: 'text', mime_type: 'application/json', schema: normalizedSchema }
+          : { type: 'text', mime_type: 'application/json' };
+
+      const params: Parameters<typeof ai.interactions.create>[0] = {
+        model,
+        input: prompt,
+        response_format: responseFormat,
+        store: false,
+        ...(useThinkingMinimal ? { generation_config: { thinking_level: 'minimal' } } : {}),
+      };
+
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        const callPromise = ai.interactions.create(params);
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Request timed out (30s)')), 30_000);
+        });
+        const interaction = await Promise.race([callPromise, timeoutPromise]);
+        if (!interaction || !('output_text' in interaction)) {
+          throw new Error(`Empty response from Gemini (${model})`);
+        }
+        const text = interaction.output_text?.trim() || '';
+        if (!text) {
+          throw new Error(`Empty response from Gemini (${model})`);
+        }
+        return text;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    for (const model of models) {
+      const useSchema = hasUsableSchema && model !== 'gemini-helium';
+      const wantsMinimalThinking = /^gemini-(?:3\.5|3|4|helium)/i.test(model);
+
+      for (let attempt = 0; attempt <= 1; attempt++) {
+        try {
+          let text: string;
+          try {
+            text = await invokeModel(model, useSchema, wantsMinimalThinking);
+          } catch (innerErr) {
+            const st = getStatusCode(innerErr);
+            const msg = innerErr instanceof Error ? innerErr.message : '';
+            const isKeyErr = /api[\s_-]?key|invalid[\s_-]?key|unauthorized/i.test(msg);
+            if (st === 400 && !isKeyErr && (wantsMinimalThinking || useSchema)) {
+              text = await invokeModel(model, false, false);
+            } else {
+              throw innerErr;
+            }
+          }
+
+          res.status(200).json({
+            text,
+            provider: 'gemini',
+            model,
+            elapsedMs: Date.now() - startedAt,
+          });
+          return;
+        } catch (err) {
+          lastErr = err;
+          const status = getStatusCode(err);
+          const msg = err instanceof Error ? err.message : '';
+          const isTimeout = /timed out|timeout/i.test(msg);
+          const retryable = status === 429 || status === 500 || status === 503 || status === null || isTimeout;
+
+          if (status === 400 || status === 401 || status === 403) {
+            res.status(status).json({
+              error: sanitizeMsg(msg || 'Request rejected'),
+            });
+            return;
+          }
+          if (status === 404) {
+            // Try next fallback model immediately
+            break;
+          }
+          if (retryable && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 350));
+            continue;
+          }
+          break;
+        }
+      }
+    }
+
+    const status = getStatusCode(lastErr) ?? 503;
+    const msg = lastErr instanceof Error ? lastErr.message : 'AI request failed';
+    console.error('[/api/ai/json] error:', sanitizeMsg(msg));
+    res.status(status).json({ error: sanitizeMsg(msg) });
+  });
+
   app.post('/api/report-pdf', async (req, res) => {
     applyApiCors(req, res);
 

@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Check, KeyRound, Loader2, Send, Sparkles, X } from 'lucide-react';
+import { Check, Loader2, Send, Sparkles, X } from 'lucide-react';
 import {
   BazarItemMeta,
   BazarListItem,
@@ -26,7 +26,7 @@ import { formatDigits, formatTaka } from '../utils/bengali';
 import { ResolvedBazarCatalog } from '../utils/bazarCatalog';
 import { toBazarPayload } from '../utils/bazarSmartAdd';
 import { learnMapping } from '../utils/smartAdd';
-import { getAiKey, getLastAiModel, hasAnyAiKey, setAiKey } from '../utils/aiClient';
+import { getLastAiModel, hasAnyAiKey } from '../utils/aiClient';
 import { normalizeSmartText } from '../utils/smartEntry';
 import {
   UniversalIntent,
@@ -181,10 +181,6 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
   const [aiError, setAiError] = useState(false);
   const [aiErrorMessage, setAiErrorMessage] = useState('');
   const [aiImproving, setAiImproving] = useState(false);
-  const [showKeyPanel, setShowKeyPanel] = useState(false);
-  const [hasKey, setHasKey] = useState<boolean>(() => hasAnyAiKey());
-  const [geminiDraft, setGeminiDraft] = useState<string>(() => getAiKey('gemini'));
-  const [groqDraft, setGroqDraft] = useState<string>(() => getAiKey('groq'));
   const parseSeqRef = useRef(0);
   const editedIndicesRef = useRef<Set<number>>(new Set());
   const removedIndicesRef = useRef<Set<number>>(new Set());
@@ -218,23 +214,6 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
         id: s.id,
         label: isEn ? s.nameEn || s.nameBn : s.nameBn || s.nameEn,
       }));
-
-  const handleSaveKey = () => {
-    setAiKey('gemini', geminiDraft);
-    setAiKey('groq', groqDraft);
-    const anySaved = hasAnyAiKey();
-    setHasKey(anySaved);
-    setShowKeyPanel(false);
-    onNotify(
-      anySaved
-        ? isEn
-          ? 'AI key(s) saved on this device'
-          : 'AI কী এই ডিভাইসে সেভ হয়েছে'
-        : isEn
-          ? 'AI keys removed'
-          : 'AI কী মুছে ফেলা হয়েছে'
-    );
-  };
 
   const handleParse = async () => {
     const t = text.trim();
@@ -618,23 +597,6 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
         />
         <button
           type="button"
-          onClick={() => {
-            setGeminiDraft(getAiKey('gemini'));
-            setGroqDraft(getAiKey('groq'));
-            setShowKeyPanel((v) => !v);
-          }}
-          aria-label={isEn ? 'AI API Keys' : 'AI API কী'}
-          title={isEn ? 'Optional AI API Keys (Gemini / Groq)' : 'ঐচ্ছিক AI API কী (Gemini / Groq)'}
-          className={`min-h-[44px] min-w-[36px] flex items-center justify-center rounded-xl transition-colors shrink-0 ${
-            hasKey
-              ? 'text-emerald-600 dark:text-emerald-400'
-              : 'text-slate-400 dark:text-slate-500'
-          }`}
-        >
-          <KeyRound size={16} />
-        </button>
-        <button
-          type="button"
           onClick={() => void handleParse()}
           disabled={!text.trim() || loading}
           aria-label="Send"
@@ -647,49 +609,6 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
           )}
         </button>
       </div>
-
-      {showKeyPanel && (
-        <div className="mt-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 space-y-2">
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-              {isEn ? 'Gemini key (AIza…)' : 'Gemini কী (AIza…)'}
-            </label>
-            <input
-              type="password"
-              value={geminiDraft}
-              onChange={(e) => setGeminiDraft(e.target.value)}
-              placeholder={isEn ? 'Gemini key (AIza…)' : 'Gemini কী (AIza…)'}
-              autoComplete="off"
-              className="w-full min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent text-xs outline-none focus:ring-2 focus:ring-[#E2136E]"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-              {isEn ? 'Groq key (gsk_…) — backup' : 'Groq কী (gsk_…) — ব্যাকআপ'}
-            </label>
-            <input
-              type="password"
-              value={groqDraft}
-              onChange={(e) => setGroqDraft(e.target.value)}
-              placeholder={isEn ? 'Groq key (gsk_…) — backup' : 'Groq কী (gsk_…) — ব্যাকআপ'}
-              autoComplete="off"
-              className="w-full min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent text-xs outline-none focus:ring-2 focus:ring-[#E2136E]"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={handleSaveKey}
-            className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#E2136E] text-white text-xs font-bold shrink-0"
-          >
-            {isEn ? 'Save' : 'সেভ'}
-          </button>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            {isEn
-              ? 'Optional. Get a free Gemini key at aistudio.google.com and/or a free Groq key at console.groq.com. If one cannot connect, the other is tried automatically. Keys stay only on this device and are not included in backups.'
-              : 'ঐচ্ছিক। aistudio.google.com থেকে ফ্রি Gemini কী এবং/অথবা console.groq.com থেকে ফ্রি Groq কী নিন। একটি সংযোগ না পেলে অন্যটি স্বয়ংক্রিয়ভাবে চেষ্টা করা হয়। কীগুলো শুধু এই ডিভাইসেই থাকে এবং ব্যাকআপে যুক্ত হয় না।'}
-          </p>
-        </div>
-      )}
 
       {items && (
         <div className="mt-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 space-y-2.5">
@@ -727,7 +646,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
                   ? 'AI unavailable, used offline detection.'
                   : 'AI পাওয়া যায়নি, অফলাইন ডিটেকশন ব্যবহার হয়েছে।'}
               </p>
-              {(aiErrorMessage || (!hasKey ? 'No API key set' : 'No internet / request blocked'))
+              {(aiErrorMessage || 'Server endpoint not reachable')
                 .split(' | ')
                 .slice(0, 3)
                 .map((line, i) => (

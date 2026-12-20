@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
-import { KeyRound, Loader2, Send, Sparkles, Undo2 } from 'lucide-react';
+import { Loader2, Send, Sparkles, Undo2 } from 'lucide-react';
 import { Language } from '../types';
-import { getAiKey, hasAnyAiKey, setAiKey } from '../utils/aiClient';
 
 export interface SmartTextParseResponse<T> {
   values: T;
@@ -29,7 +28,6 @@ export function SmartTextBox<T>({
   onUndo,
   canUndo = false,
   statusLabel,
-  showKeyButton = true,
   className = '',
 }: SmartTextBoxProps<T>) {
   const isEn = lang === 'en';
@@ -39,10 +37,6 @@ export function SmartTextBox<T>({
     usedAi: boolean;
     aiError?: string;
   } | null>(null);
-  const [showKeyPanel, setShowKeyPanel] = useState(false);
-  const [hasKey, setHasKey] = useState<boolean>(() => hasAnyAiKey());
-  const [geminiDraft, setGeminiDraft] = useState<string>(() => getAiKey('gemini'));
-  const [groqDraft, setGroqDraft] = useState<string>(() => getAiKey('groq'));
 
   const handleRun = async () => {
     const q = text.trim();
@@ -58,13 +52,6 @@ export function SmartTextBox<T>({
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleSaveKey = () => {
-    setAiKey('gemini', geminiDraft);
-    setAiKey('groq', groqDraft);
-    setHasKey(hasAnyAiKey());
-    setShowKeyPanel(false);
   };
 
   return (
@@ -85,25 +72,6 @@ export function SmartTextBox<T>({
           enterKeyHint="send"
           className="flex-1 min-w-0 bg-transparent outline-none text-xs sm:text-sm min-h-[40px] py-1 text-[#1F2430] dark:text-[#F1EEF5] placeholder:text-slate-400"
         />
-        {showKeyButton && (
-          <button
-            type="button"
-            onClick={() => {
-              setGeminiDraft(getAiKey('gemini'));
-              setGroqDraft(getAiKey('groq'));
-              setShowKeyPanel((v) => !v);
-            }}
-            aria-label={isEn ? 'AI API Keys' : 'AI API কী'}
-            title={isEn ? 'Optional AI API Keys (Gemini / Groq)' : 'ঐচ্ছিক AI API কী (Gemini / Groq)'}
-            className={`min-h-[44px] min-w-[36px] flex items-center justify-center rounded-xl transition-colors shrink-0 ${
-              hasKey
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : 'text-slate-400 dark:text-slate-500'
-            }`}
-          >
-            <KeyRound size={16} />
-          </button>
-        )}
         <button
           type="button"
           onClick={() => void handleRun()}
@@ -114,49 +82,6 @@ export function SmartTextBox<T>({
           {loading ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
         </button>
       </div>
-
-      {showKeyPanel && (
-        <div className="rounded-xl border border-[#ECECF1] dark:border-[#2A2536] bg-[#F6F6F8] dark:bg-[#121018] p-2.5 space-y-2">
-          <div className="space-y-1">
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-              {isEn ? 'Gemini key (AIza…)' : 'Gemini কী (AIza…)'}
-            </label>
-            <input
-              type="password"
-              value={geminiDraft}
-              onChange={(e) => setGeminiDraft(e.target.value)}
-              placeholder={isEn ? 'Gemini key (AIza…)' : 'Gemini কী (AIza…)'}
-              autoComplete="off"
-              className="w-full min-w-0 min-h-[44px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs text-[#1F2430] dark:text-[#F1EEF5] outline-none focus:ring-2 focus:ring-[#E2136E]"
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-              {isEn ? 'Groq key (gsk_…) — backup' : 'Groq কী (gsk_…) — ব্যাকআপ'}
-            </label>
-            <input
-              type="password"
-              value={groqDraft}
-              onChange={(e) => setGroqDraft(e.target.value)}
-              placeholder={isEn ? 'Groq key (gsk_…) — backup' : 'Groq কী (gsk_…) — ব্যাকআপ'}
-              autoComplete="off"
-              className="w-full min-w-0 min-h-[44px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs text-[#1F2430] dark:text-[#F1EEF5] outline-none focus:ring-2 focus:ring-[#E2136E]"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={handleSaveKey}
-            className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#E2136E] text-white text-xs font-bold shrink-0"
-          >
-            {isEn ? 'Save' : 'সেভ'}
-          </button>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            {isEn
-              ? 'Optional. Get a free Gemini key at aistudio.google.com and/or a free Groq key at console.groq.com. If one cannot connect, the other is tried automatically. Keys stay only on this device and are not included in backups.'
-              : 'ঐচ্ছিক। aistudio.google.com থেকে ফ্রি Gemini কী এবং/অথবা console.groq.com থেকে ফ্রি Groq কী নিন। একটি সংযোগ না পেলে অন্যটি স্বয়ংক্রিয়ভাবে চেষ্টা করা হয়। কীগুলো শুধু এই ডিভাইসেই থাকে এবং ব্যাকআপে যুক্ত হয় না।'}
-          </p>
-        </div>
-      )}
 
       {(meta || statusLabel || canUndo) && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[11px]">
