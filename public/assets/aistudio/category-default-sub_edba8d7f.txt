@@ -1,0 +1,51 @@
+--- a/src/components/CategoryPicker.tsx
++++ b/src/components/CategoryPicker.tsx
+@@ -227,11 +227,34 @@
+     setOpen(true);
+   };
+ 
++  // The sub-category that is highlighted as the default when a parent category is opened:
++  // the one used last time for this parent, else "general", else the first one available.
++  const getDefaultSubForParent = (parentId: string): string => {
++    const subs = getSubCategoriesForParent(
++      parentId,
++      customCategories,
++      customParentCategories,
++      categoryOverrides,
++      hiddenCategoryIds,
++      categoryOrder,
++      false,
++      errandCategories || []
++    );
++    const remembered = lastSubByParent[parentId];
++    if (remembered && subs.some((sub) => sub.id === remembered)) return remembered;
++    if (subs.some((sub) => sub.id === 'general')) return 'general';
++    return subs[0]?.id ?? 'general';
++  };
++
+   const handleSelectParent = (parentId: string) => {
+     setActiveParentId(parentId);
+     setCustomGroup((parentId as CategoryGroupId) || 'others');
+     const pDef = getParentCategoryDef(parentId, customParentCategories, categoryOverrides);
+     setCustomEmoji(pDef.emoji || '📦');
++    // Commit the parent together with its highlighted default sub-category right away, so what
++    // the user sees as selected is what actually gets saved even if they close the picker or
++    // press Save without tapping a sub-category. Tapping a sub-category still changes it.
++    emitSelection(parentId, getDefaultSubForParent(parentId));
+     setStep(2);
+   };
+ 
+@@ -616,12 +639,11 @@
+                   </p>
+                   <div className="grid grid-cols-2 gap-2">
+                     {subCategoriesForActiveParent.map((sub) => {
+-                      const lastSubForThisParent = lastSubByParent[activeParentId];
+                       const active =
+                         (resolvedPair.category === activeParentId &&
+                           resolvedPair.subCategory === sub.id) ||
+                         (resolvedPair.category !== activeParentId &&
+-                          lastSubForThisParent === sub.id);
++                          getDefaultSubForParent(activeParentId) === sub.id);
+                       const mainLabel = isEn ? sub.nameEn : sub.nameBn;
+                       const altLabel = isEn ? sub.nameBn : sub.nameEn;
+                       return (
