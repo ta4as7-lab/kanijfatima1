@@ -91,6 +91,8 @@ const KEYWORD_RULES: { words: string[]; category: string; subCategory: string }[
   { words: ['lunch', 'dinner', 'লাঞ্চ', 'ডিনার', 'biryani', 'biriyani', 'বিরিয়ানি', 'meal', 'খাওয়া'], category: 'food', subCategory: 'general' },
   { words: ['fuchka', 'ফুচকা', 'chotpoti', 'চটপটি', 'shawarma', 'শর্মা', 'sandwich', 'ice cream', 'আইসক্রিম', 'juice', 'জুস'], category: 'food', subCategory: 'fast_food' },
   { words: ['rice', 'চাল', 'dal', 'ডাল', 'egg', 'মাছ', 'fish', 'মাংস', 'meat', 'vegetable', 'vegetables', 'sugar', 'চিনি', 'milk', 'দুধ', 'flour', 'আটা'], category: 'food', subCategory: 'groceries' },
+  { words: ['badam', 'বাদাম', 'chinabadam', 'চিনাবাদাম', 'kaju', 'কাজু', 'kajubadam', 'pista', 'পেস্তা', 'kishmish', 'কিশমিশ', 'khejur', 'খেজুর', 'almond', 'peanut', 'peanuts', 'nuts', 'walnut', 'আখরোট', 'dates', 'dry fruit', 'dry fruits', 'noodles', 'নুডলস'], category: 'food', subCategory: 'groceries' },
+  { words: ['biscuit', 'biscuits', 'বিস্কুট', 'chips', 'চিপস', 'chocolate', 'চকলেট', 'cake', 'কেক', 'bread', 'পাউরুটি', 'bun', 'বান'], category: 'food', subCategory: 'breakfast_snacks' },
   { words: ['flexiload', 'ফ্লেক্সিলোড', 'data pack', 'ডাটা'], category: 'bills', subCategory: 'internet_talktime' },
   { words: ['medicine', 'tablet', 'ট্যাবলেট', 'syrup', 'সিরাপ'], category: 'health', subCategory: 'medicine' },
   { words: ['taxi', 'ট্যাক্সি', 'cab'], category: 'transport', subCategory: 'general' },
