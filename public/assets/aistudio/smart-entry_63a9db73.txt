@@ -1,0 +1,873 @@
+diff -ruN a/src/components/QuickExpenseSheet.tsx b/src/components/QuickExpenseSheet.tsx
+--- a/src/components/QuickExpenseSheet.tsx	2026-12-20 08:06:26.405441003 +0000
++++ b/src/components/QuickExpenseSheet.tsx	2026-12-20 08:06:54.043203276 +0000
+@@ -42,6 +42,7 @@
+ import { markDialogClosed } from '../utils/dialogBackStack';
+ import { AccountSelector } from './AccountSelector';
+ import { CategoryPicker } from './CategoryPicker';
++import { SmartEntryPanel } from './SmartEntryPanel';
+ import { CategoryIcon } from './CategoryIcon';
+ 
+ type SplitPartSource = 'bkash' | 'bank' | 'cash' | 'reserve' | 'loan' | 'credit';
+@@ -142,6 +143,8 @@
+   const [creditPaymentSource, setCreditPaymentSource] = useState<'none' | CashOrReserveAccountId>('none');
+   const [creditImmediatePaidStr, setCreditImmediatePaidStr] = useState<string>('');
+   const [date, setDate] = useState(getTodayISO());
++  // True while the Smart entry panel shows drafts; the manual form is hidden meanwhile.
++  const [smartActive, setSmartActive] = useState(false);
+   const [note, setNote] = useState('');
+   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
+   const [showDetails, setShowDetails] = useState(!quickMode);
+@@ -1109,7 +1112,27 @@
+               </button>
+             </div>
+ 
+-            <form onSubmit={handleSubmit} className="space-y-4">
++            {!initialEntry && (
++              <SmartEntryPanel
++                lang={lang}
++                defaultAccount={defaultAccount}
++                balances={balances}
++                expenses={recentExpenses}
++                customCategories={customCategories}
++                customParentCategories={customParentCategories}
++                categoryOverrides={categoryOverrides}
++                hiddenCategoryIds={hiddenCategoryIds}
++                categoryOrder={categoryOrder}
++                recentCategoryIds={recentCategoryIds}
++                lastSubByParent={lastSubByParent}
++                onCreateCustomCategory={onCreateCustomCategory}
++                onSaveOne={(entry) => onSave(entry)}
++                onSaved={() => onClose()}
++                onActiveChange={setSmartActive}
++              />
++            )}
++
++            <form onSubmit={handleSubmit} className={`space-y-4 ${smartActive ? 'hidden' : ''}`}>
+               <div className="rounded-[18px] bg-[#FDE7F1]/55 dark:bg-[#E2136E]/12 border border-[#E2136E]/25 p-4 text-center">
+                 <label
+                   htmlFor="expense-amount"
+diff -ruN a/src/components/SmartEntryPanel.tsx b/src/components/SmartEntryPanel.tsx
+--- a/src/components/SmartEntryPanel.tsx	1970-01-01 00:00:00.000000000 +0000
++++ b/src/components/SmartEntryPanel.tsx	2026-12-20 08:06:26.407994207 +0000
+@@ -0,0 +1,403 @@
++import React, { useEffect, useMemo, useState } from 'react';
++import { Sparkles, X, Trash2, AlertTriangle, CheckCircle2, History } from 'lucide-react';
++import { CategoryPicker } from './CategoryPicker';
++import {
++  CashAccountId,
++  CashOrReserveAccountId,
++  CategoryGroupId,
++  CategoryOverride,
++  CustomCategory,
++  CustomParentCategory,
++  ExpenseEntry,
++  Language,
++} from '../types';
++import { formatTaka, getTodayISO } from '../utils/bengali';
++import { parseSmartEntries, SmartEntryDraft } from '../utils/smartEntryParser';
++
++interface SmartEntryPanelProps {
++  lang: Language;
++  defaultAccount: CashOrReserveAccountId;
++  balances: Record<string, number>;
++  expenses: ExpenseEntry[];
++  customCategories: CustomCategory[];
++  customParentCategories: CustomParentCategory[];
++  categoryOverrides: Record<string, CategoryOverride>;
++  hiddenCategoryIds: string[];
++  categoryOrder: Record<string, string[]>;
++  recentCategoryIds: string[];
++  lastSubByParent: Record<string, string>;
++  onCreateCustomCategory?: (input: {
++    nameBn: string;
++    nameEn: string;
++    groupId: CategoryGroupId;
++    parentId?: string;
++    emoji?: string;
++  }) => string;
++  /** Saves one plain expense through the normal save path. */
++  onSaveOne: (entry: {
++    amount: number;
++    category: string;
++    subCategory: string;
++    account: CashAccountId;
++    date: string;
++    note: string;
++  }) => void | Promise<void>;
++  /** Called after every draft has been saved. */
++  onSaved: (count: number) => void;
++  /** Lets the sheet hide the manual form while drafts are on screen. */
++  onActiveChange?: (active: boolean) => void;
++}
++
++interface DraftOverride {
++  // Snapshot of the parsed values this override was made for; it is dropped when the typed text changes them.
++  forNote: string;
++  forAmount: number | null;
++  note?: string;
++  amount?: number | null;
++  category?: string;
++  subCategory?: string;
++  account?: CashAccountId;
++  date?: string;
++}
++
++const ACCOUNT_OPTIONS: { id: CashAccountId; en: string; bn: string }[] = [
++  { id: 'cash', en: 'Hand Cash', bn: 'হ্যান্ড ক্যাশ' },
++  { id: 'bkash', en: 'bKash', bn: 'বিকাশ' },
++  { id: 'bank', en: 'Bank', bn: 'ব্যাংক' },
++];
++
++const EXAMPLES_EN = ['coffee 10', 'rickshaw 20 bkash', 'yesterday lunch 150'];
++const EXAMPLES_BN = ['চা ১০', 'রিকশা ২০ বিকাশ', 'গতকাল ভাত ১৫০'];
++
++export const SmartEntryPanel: React.FC<SmartEntryPanelProps> = ({
++  lang,
++  defaultAccount,
++  balances,
++  expenses,
++  customCategories,
++  customParentCategories,
++  categoryOverrides,
++  hiddenCategoryIds,
++  categoryOrder,
++  recentCategoryIds,
++  lastSubByParent,
++  onCreateCustomCategory,
++  onSaveOne,
++  onSaved,
++  onActiveChange,
++}) => {
++  const isEn = lang === 'en';
++  const [text, setText] = useState('');
++  const [overrides, setOverrides] = useState<Record<number, DraftOverride>>({});
++  const [saving, setSaving] = useState(false);
++  const [error, setError] = useState('');
++
++  const cashDefault: CashAccountId = defaultAccount === 'reserve' ? 'cash' : defaultAccount;
++
++  const parsed = useMemo(
++    () =>
++      parseSmartEntries(text, {
++        today: getTodayISO(),
++        defaultAccount: cashDefault,
++        expenses,
++        customCategories,
++        customParentCategories,
++        categoryOverrides,
++        hiddenCategoryIds,
++      }),
++    [text, cashDefault, expenses, customCategories, customParentCategories, categoryOverrides, hiddenCategoryIds]
++  );
++
++  // Merge the user's edits on top of what was parsed.
++  const drafts: (SmartEntryDraft & { edited: boolean })[] = useMemo(
++    () =>
++      parsed.map((p, i) => {
++        const o = overrides[i];
++        if (!o || o.forNote !== p.note || o.forAmount !== p.amount) return { ...p, edited: false };
++        const categoryChanged = o.category !== undefined;
++        return {
++          ...p,
++          note: o.note ?? p.note,
++          amount: o.amount !== undefined ? o.amount : p.amount,
++          category: o.category ?? p.category,
++          subCategory: o.subCategory ?? p.subCategory,
++          account: o.account ?? p.account,
++          date: o.date ?? p.date,
++          needsCategory: categoryChanged ? false : p.needsCategory,
++          source: categoryChanged ? 'none' : p.source,
++          edited: true,
++        };
++      }),
++    [parsed, overrides]
++  );
++
++  const active = text.trim().length > 0;
++  useEffect(() => {
++    onActiveChange?.(active && drafts.length > 0);
++  }, [active, drafts.length, onActiveChange]);
++  useEffect(() => () => onActiveChange?.(false), [onActiveChange]);
++
++  const [removed, setRemoved] = useState<Record<string, true>>({});
++  useEffect(() => {
++    setRemoved({});
++    setError('');
++  }, [text]);
++
++  const visible = drafts.filter((d) => !removed[d.id]);
++  const total = visible.reduce((sum, d) => sum + (d.amount || 0), 0);
++  const blocking = visible.filter((d) => d.amount === null || d.amount <= 0 || d.needsCategory);
++  const canSave = visible.length > 0 && blocking.length === 0 && !saving;
++
++  const patch = (index: number, change: Partial<DraftOverride>) => {
++    const base = parsed[index];
++    if (!base) return;
++    setOverrides((prev) => {
++      const cur = prev[index];
++      const keep = cur && cur.forNote === base.note && cur.forAmount === base.amount ? cur : undefined;
++      return {
++        ...prev,
++        [index]: { ...(keep || { forNote: base.note, forAmount: base.amount }), ...change },
++      };
++    });
++  };
++
++  const handleSave = async () => {
++    if (!canSave) return;
++    setSaving(true);
++    setError('');
++    try {
++      for (const d of visible) {
++        await Promise.resolve(
++          onSaveOne({
++            amount: Math.round((d.amount as number) * 100) / 100,
++            category: d.category,
++            subCategory: d.subCategory,
++            account: d.account,
++            date: d.date,
++            note: d.note.trim(),
++          })
++        );
++      }
++      onSaved(visible.length);
++    } catch {
++      setError(isEn ? 'Could not save. Please try again.' : 'সেভ করা যায়নি। আবার চেষ্টা করুন।');
++    } finally {
++      setSaving(false);
++    }
++  };
++
++  const examples = isEn ? EXAMPLES_EN : EXAMPLES_BN;
++
++  return (
++    <div className="rounded-[18px] border border-[#E2136E]/25 bg-white dark:bg-[#1C1923] p-3 mb-3 space-y-2.5">
++      <div className="flex items-center gap-2">
++        <Sparkles className="w-4 h-4 text-[#E2136E] dark:text-[#FF4D94] shrink-0" />
++        <span className="text-sm font-extrabold text-[#1F2430] dark:text-[#F1EEF5]">
++          {isEn ? 'Smart entry' : 'স্মার্ট এন্ট্রি'}
++        </span>
++      </div>
++
++      <div className="relative">
++        <input
++          type="text"
++          value={text}
++          onChange={(e) => setText(e.target.value)}
++          onKeyDown={(e) => {
++            if (e.key === 'Enter') e.preventDefault();
++          }}
++          placeholder={
++            isEn ? 'e.g. coffee 10, rickshaw 20 bkash' : 'যেমন: চা ১০, রিকশা ২০ বিকাশ'
++          }
++          aria-label={isEn ? 'Smart entry' : 'স্মার্ট এন্ট্রি'}
++          className="w-full min-h-[46px] rounded-[14px] border border-[#E2E5EC] dark:border-[#2A2536] bg-[#F7F8FB] dark:bg-[#14111A] px-3 pr-10 text-sm text-[#1F2430] dark:text-[#F1EEF5] placeholder:text-[#9AA1AF] focus:outline-none focus:ring-2 focus:ring-[#E2136E]/40"
++        />
++        {text && (
++          <button
++            type="button"
++            onClick={() => setText('')}
++            aria-label={isEn ? 'Clear' : 'মুছুন'}
++            className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-[#7A8190]"
++          >
++            <X className="w-4 h-4" />
++          </button>
++        )}
++      </div>
++
++      {!active && (
++        <div className="flex flex-wrap gap-1.5">
++          {examples.map((ex) => (
++            <button
++              key={ex}
++              type="button"
++              onClick={() => setText(ex)}
++              className="min-h-[32px] px-2.5 rounded-full bg-[#FDE7F1] dark:bg-[#E2136E]/15 text-[11px] font-semibold text-[#E2136E] dark:text-[#FF4D94]"
++            >
++              {ex}
++            </button>
++          ))}
++        </div>
++      )}
++
++      {active && visible.length === 0 && (
++        <p className="text-xs text-[#7A8190]">
++          {isEn
++            ? 'Type an item and amount, like "coffee 10".'
++            : 'জিনিস আর টাকা লিখুন, যেমন "চা ১০"।'}
++        </p>
++      )}
++
++      {active &&
++        drafts.map((d, index) => {
++          if (removed[d.id]) return null;
++          const lowBalance = d.amount !== null && d.amount > (balances[d.account] ?? 0);
++          const missingAmount = d.amount === null || d.amount <= 0;
++          return (
++            <div
++              key={d.id}
++              className={`rounded-[14px] border p-2.5 space-y-2 ${
++                d.needsCategory || missingAmount
++                  ? 'border-amber-300 dark:border-amber-500/50 bg-amber-50/60 dark:bg-amber-500/10'
++                  : 'border-[#E2E5EC] dark:border-[#2A2536] bg-[#F7F8FB] dark:bg-[#14111A]'
++              }`}
++            >
++              <div className="flex items-center gap-2">
++                <input
++                  type="text"
++                  value={d.note}
++                  onChange={(e) => patch(index, { note: e.target.value })}
++                  placeholder={isEn ? 'What was it for?' : 'কীসের খরচ?'}
++                  className="flex-1 min-w-0 min-h-[40px] rounded-[10px] border border-[#E2E5EC] dark:border-[#2A2536] bg-white dark:bg-[#1C1923] px-2.5 text-sm text-[#1F2430] dark:text-[#F1EEF5]"
++                />
++                <div className="relative w-[96px] shrink-0">
++                  <span className="absolute left-2 top-1/2 -translate-y-1/2 text-sm font-bold text-[#E2136E] dark:text-[#FF4D94]">৳</span>
++                  <input
++                    type="number"
++                    inputMode="decimal"
++                    min="0"
++                    value={d.amount === null ? '' : d.amount}
++                    onChange={(e) =>
++                      patch(index, {
++                        amount: e.target.value === '' ? null : Number(e.target.value),
++                      })
++                    }
++                    aria-label={isEn ? 'Amount' : 'পরিমাণ'}
++                    className="w-full min-h-[40px] rounded-[10px] border border-[#E2E5EC] dark:border-[#2A2536] bg-white dark:bg-[#1C1923] pl-6 pr-2 text-sm font-bold text-right text-[#1F2430] dark:text-[#F1EEF5]"
++                  />
++                </div>
++                <button
++                  type="button"
++                  onClick={() => setRemoved((prev) => ({ ...prev, [d.id]: true }))}
++                  aria-label={isEn ? 'Remove' : 'বাদ দিন'}
++                  className="min-h-[40px] min-w-[36px] flex items-center justify-center text-[#9AA1AF] hover:text-red-500"
++                >
++                  <Trash2 className="w-4 h-4" />
++                </button>
++              </div>
++
++              <CategoryPicker
++                value={d.category}
++                subCategoryValue={d.subCategory}
++                onChange={(c) => patch(index, { category: c })}
++                onChangePair={(c, s) => patch(index, { category: c, subCategory: s })}
++                customCategories={customCategories}
++                customParentCategories={customParentCategories}
++                categoryOverrides={categoryOverrides}
++                hiddenCategoryIds={hiddenCategoryIds}
++                categoryOrder={categoryOrder}
++                recentCategoryIds={recentCategoryIds}
++                lastSubByParent={lastSubByParent}
++                onCreateCustomCategory={onCreateCustomCategory}
++                lang={lang}
++              />
++
++              <div className="flex items-center gap-2">
++                <select
++                  value={d.account}
++                  onChange={(e) => patch(index, { account: e.target.value as CashAccountId })}
++                  aria-label={isEn ? 'Account' : 'অ্যাকাউন্ট'}
++                  className="flex-1 min-w-0 min-h-[38px] rounded-[10px] border border-[#E2E5EC] dark:border-[#2A2536] bg-white dark:bg-[#1C1923] px-2 text-xs font-semibold text-[#1F2430] dark:text-[#F1EEF5]"
++                >
++                  {ACCOUNT_OPTIONS.map((a) => (
++                    <option key={a.id} value={a.id}>
++                      {isEn ? a.en : a.bn}
++                    </option>
++                  ))}
++                </select>
++                <input
++                  type="date"
++                  value={d.date}
++                  max={getTodayISO()}
++                  onChange={(e) => e.target.value && patch(index, { date: e.target.value })}
++                  aria-label={isEn ? 'Date' : 'তারিখ'}
++                  className="flex-1 min-w-0 min-h-[38px] rounded-[10px] border border-[#E2E5EC] dark:border-[#2A2536] bg-white dark:bg-[#1C1923] px-2 text-xs font-semibold text-[#1F2430] dark:text-[#F1EEF5]"
++                />
++              </div>
++
++              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold">
++                {d.needsCategory ? (
++                  <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
++                    <AlertTriangle className="w-3.5 h-3.5" />
++                    {isEn ? 'Not sure — choose a category' : 'বুঝতে পারিনি — ক্যাটাগরি বেছে নিন'}
++                  </span>
++                ) : d.source === 'history' ? (
++                  <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
++                    <History className="w-3.5 h-3.5" />
++                    {isEn ? 'From your earlier entries' : 'আপনার আগের এন্ট্রি থেকে'}
++                  </span>
++                ) : d.source === 'alias' || d.source === 'keyword' ? (
++                  <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
++                    <CheckCircle2 className="w-3.5 h-3.5" />
++                    {isEn ? 'Matched automatically' : 'নিজে থেকে মিলেছে'}
++                  </span>
++                ) : (
++                  <span className="inline-flex items-center gap-1 text-[#7A8190]">
++                    <CheckCircle2 className="w-3.5 h-3.5" />
++                    {isEn ? 'Category chosen by you' : 'আপনার বেছে নেওয়া ক্যাটাগরি'}
++                  </span>
++                )}
++                {missingAmount && (
++                  <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
++                    <AlertTriangle className="w-3.5 h-3.5" />
++                    {isEn ? 'Enter the amount' : 'টাকার পরিমাণ দিন'}
++                  </span>
++                )}
++                {lowBalance && !missingAmount && (
++                  <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
++                    <AlertTriangle className="w-3.5 h-3.5" />
++                    {isEn ? 'More than this account has' : 'এই অ্যাকাউন্টে এত টাকা নেই'}
++                  </span>
++                )}
++              </div>
++            </div>
++          );
++        })}
++
++      {active && visible.length > 0 && (
++        <div className="space-y-2 pt-1">
++          {error && <p className="text-xs font-semibold text-red-600">{error}</p>}
++          <button
++            type="button"
++            onClick={handleSave}
++            disabled={!canSave}
++            className="w-full wallet-btn-primary min-h-[48px] text-sm font-bold disabled:opacity-50"
++          >
++            {saving
++              ? isEn
++                ? 'Saving…'
++                : 'সেভ হচ্ছে…'
++              : isEn
++                ? `Save ${visible.length} ${visible.length === 1 ? 'expense' : 'expenses'} · ${formatTaka(total, { lang })}`
++                : `${visible.length}টি খরচ সেভ করুন · ${formatTaka(total, { lang })}`}
++          </button>
++          {blocking.length > 0 && (
++            <p className="text-[11px] text-[#7A8190] text-center">
++              {isEn
++                ? `${blocking.length} item${blocking.length === 1 ? '' : 's'} need a category or amount before saving`
++                : `${blocking.length}টির ক্যাটাগরি বা টাকা দেওয়া বাকি`}
++            </p>
++          )}
++        </div>
++      )}
++    </div>
++  );
++};
+--- /dev/null
++++ b/src/utils/smartEntryParser.ts
+@@ -0,0 +1,414 @@
++import {
++  CashAccountId,
++  CategoryOverride,
++  CustomCategory,
++  CustomParentCategory,
++  ExpenseEntry,
++} from '../types';
++import { BUILTIN_SUBCATEGORIES, searchTwoLevelCategories } from './categories';
++
++/**
++ * Offline "smart entry" parser: turns text like "coffee 10, rickshaw 20 bkash, গতকাল lunch ১৫০"
++ * into draft expenses (amount, note, date, account, category). Category detection order:
++ *   1. the user's own history (same note used before -> same category, so it learns),
++ *   2. the app's category names and aliases,
++ *   3. a small built-in keyword list for everyday words.
++ * Nothing is saved here; the UI shows the drafts as a preview first.
++ */
++
++export type SmartEntrySource = 'history' | 'alias' | 'keyword' | 'none';
++
++export interface SmartEntryDraft {
++  id: string;
++  amount: number | null;
++  note: string;
++  date: string; // YYYY-MM-DD
++  account: CashAccountId;
++  category: string;
++  subCategory: string;
++  source: SmartEntrySource;
++  needsCategory: boolean;
++}
++
++export interface SmartEntryContext {
++  /** Today in local time, YYYY-MM-DD. */
++  today: string;
++  defaultAccount: CashAccountId;
++  expenses: ExpenseEntry[];
++  customCategories?: CustomCategory[];
++  customParentCategories?: CustomParentCategory[];
++  categoryOverrides?: Record<string, CategoryOverride>;
++  hiddenCategoryIds?: string[];
++}
++
++const BN_DIGITS = '০১২৩৪৫৬৭৮৯';
++
++function toAsciiDigits(input: string): string {
++  return input.replace(/[০-৯]/g, (d) => String(BN_DIGITS.indexOf(d)));
++}
++
++function addDays(isoDate: string, deltaDays: number): string {
++  const [y, m, d] = isoDate.split('-').map(Number);
++  const dt = new Date(y, m - 1, d + deltaDays);
++  const mm = String(dt.getMonth() + 1).padStart(2, '0');
++  const dd = String(dt.getDate()).padStart(2, '0');
++  return `${dt.getFullYear()}-${mm}-${dd}`;
++}
++
++function isValidIsoDate(iso: string): boolean {
++  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
++  if (!m) return false;
++  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
++  return dt.getFullYear() === Number(m[1]) && dt.getMonth() === Number(m[2]) - 1 && dt.getDate() === Number(m[3]);
++}
++
++// Words are matched only when surrounded by whitespace / string edges (works for Bengali too).
++const B = '(?<=^|\\s)';
++const E = '(?=$|\\s)';
++
++const DATE_RULES: { re: RegExp; days: number }[] = [
++  { re: new RegExp(`${B}(?:day before yesterday|গত পরশু|গতপরশু|পরশু|পরশুদিন)${E}`, 'i'), days: -2 },
++  { re: new RegExp(`${B}(?:yesterday|গতকাল|গতকালকে)${E}`, 'i'), days: -1 },
++  { re: new RegExp(`${B}(?:today|আজ|আজকে)${E}`, 'i'), days: 0 },
++];
++
++const ACCOUNT_RULES: { re: RegExp; account: CashAccountId }[] = [
++  { re: new RegExp(`${B}(?:bkash|bikash|বিকাশ|বিকাস)${E}`, 'i'), account: 'bkash' },
++  { re: new RegExp(`${B}(?:bank|banks|ব্যাংক|ব্যাঙ্ক|card|কার্ড)${E}`, 'i'), account: 'bank' },
++  { re: new RegExp(`${B}(?:hand cash|handcash|cash|ক্যাশ|হাত খরচ)${E}`, 'i'), account: 'cash' },
++];
++
++const UNIT_WORDS = new Set([
++  'ml', 'l', 'ltr', 'liter', 'litre', 'kg', 'g', 'gm', 'gram', 'pcs', 'pc', 'piece', 'pieces',
++  'dozen', 'hali', 'হালি', 'কেজি', 'গ্রাম', 'লিটার', 'পিস', 'টি', 'টা', 'জন', 'ডজন',
++]);
++const CURRENCY_WORDS = new Set(['tk', 'taka', 'bdt', 'টাকা', '৳', '/-']);
++
++// Everyday words that the category aliases do not already cover (validated against real ids).
++const KEYWORD_RULES: { words: string[]; category: string; subCategory: string }[] = [
++  { words: ['lunch', 'dinner', 'লাঞ্চ', 'ডিনার', 'biryani', 'biriyani', 'বিরিয়ানি', 'meal', 'খাওয়া'], category: 'food', subCategory: 'general' },
++  { words: ['fuchka', 'ফুচকা', 'chotpoti', 'চটপটি', 'shawarma', 'শর্মা', 'sandwich', 'ice cream', 'আইসক্রিম', 'juice', 'জুস'], category: 'food', subCategory: 'fast_food' },
++  { words: ['rice', 'চাল', 'dal', 'ডাল', 'egg', 'মাছ', 'fish', 'মাংস', 'meat', 'vegetable', 'vegetables', 'sugar', 'চিনি', 'milk', 'দুধ', 'flour', 'আটা'], category: 'food', subCategory: 'groceries' },
++  { words: ['flexiload', 'ফ্লেক্সিলোড', 'data pack', 'ডাটা'], category: 'bills', subCategory: 'internet_talktime' },
++  { words: ['medicine', 'tablet', 'ট্যাবলেট', 'syrup', 'সিরাপ'], category: 'health', subCategory: 'medicine' },
++  { words: ['taxi', 'ট্যাক্সি', 'cab'], category: 'transport', subCategory: 'general' },
++];
++
++export function normalizeNoteKey(raw: string): string {
++  return toAsciiDigits(raw)
++    .toLowerCase()
++    .replace(/[\u0964.,;:!?()[\]"'’‘“”\-_/\\+&|]+/g, ' ')
++    .replace(/\d+/g, ' ')
++    .replace(/\s+/g, ' ')
++    .trim();
++}
++
++interface HistoryInfo {
++  category: string;
++  subCategory: string;
++  count: number;
++  last: number;
++}
++
++type HistoryIndex = Map<string, Map<string, HistoryInfo>>;
++
++function buildHistoryIndex(expenses: ExpenseEntry[]): HistoryIndex {
++  const index: HistoryIndex = new Map();
++  for (const e of expenses) {
++    if (!e.note || e.noteMeta || e.category === 'system' || e.category === 'savings') continue;
++    if (
++      e.linkedDebtTxId || e.linkedBazarTripId || e.linkedErrandId || e.linkedUpcomingId ||
++      e.linkedEstimatedId || e.linkedLoanId
++    ) {
++      continue;
++    }
++    const key = normalizeNoteKey(e.note);
++    if (key.length < 2) continue;
++    const sub = e.subCategory || 'general';
++    const pairKey = `${e.category}::${sub}`;
++    let byPair = index.get(key);
++    if (!byPair) {
++      byPair = new Map();
++      index.set(key, byPair);
++    }
++    const existing = byPair.get(pairKey);
++    if (existing) {
++      existing.count += 1;
++      existing.last = Math.max(existing.last, e.createdAt || 0);
++    } else {
++      byPair.set(pairKey, { category: e.category, subCategory: sub, count: 1, last: e.createdAt || 0 });
++    }
++  }
++  return index;
++}
++
++function pickBest(infos: HistoryInfo[]): HistoryInfo | null {
++  if (infos.length === 0) return null;
++  return [...infos].sort((a, b) => b.count - a.count || b.last - a.last)[0];
++}
++
++function lookupHistory(desc: string, index: HistoryIndex): HistoryInfo | null {
++  const key = normalizeNoteKey(desc);
++  if (key.length < 2) return null;
++
++  const exact = index.get(key);
++  if (exact) return pickBest([...exact.values()]);
++
++  const tokens = key.split(' ').filter((t) => t.length >= 2);
++  if (tokens.length === 0 || key.length < 3) return null;
++
++  const merged = new Map<string, HistoryInfo>();
++  for (const [noteKey, byPair] of index) {
++    const noteTokens = new Set(noteKey.split(' '));
++    if (!tokens.every((t) => noteTokens.has(t))) continue;
++    for (const [pairKey, info] of byPair) {
++      const cur = merged.get(pairKey);
++      if (cur) {
++        cur.count += info.count;
++        cur.last = Math.max(cur.last, info.last);
++      } else {
++        merged.set(pairKey, { ...info });
++      }
++    }
++  }
++  return pickBest([...merged.values()]);
++}
++
++function builtinPairExists(category: string, subCategory: string): boolean {
++  return BUILTIN_SUBCATEGORIES.some((s) => s.parentId === category && s.id === subCategory);
++}
++
++function lookupKeyword(desc: string, hidden: string[]): { category: string; subCategory: string } | null {
++  const lowered = ` ${desc.toLowerCase().replace(/\s+/g, ' ')} `;
++  for (const rule of KEYWORD_RULES) {
++    if (hidden.includes(rule.category)) continue;
++    if (!builtinPairExists(rule.category, rule.subCategory)) continue;
++    if (rule.words.some((w) => lowered.includes(` ${w.toLowerCase()} `))) {
++      return { category: rule.category, subCategory: rule.subCategory };
++    }
++  }
++  return null;
++}
++
++function lookupAlias(
++  desc: string,
++  ctx: SmartEntryContext
++): { category: string; subCategory: string } | null {
++  const run = (q: string) =>
++    searchTwoLevelCategories(
++      q,
++      ctx.customCategories || [],
++      ctx.customParentCategories || [],
++      ctx.categoryOverrides || {},
++      ctx.hiddenCategoryIds || [],
++      false
++    ).filter((m) => m.categoryId !== 'others' && m.categoryId !== 'savings');
++
++  const lowered = desc.toLowerCase().trim();
++  if (!lowered) return null;
++
++  // Whole phrase: accept only exact or "starts with" style matches (score >= 90).
++  const whole = run(lowered);
++  if (whole.length > 0 && whole[0].score >= 90) {
++    return { category: whole[0].categoryId, subCategory: whole[0].subCategoryId };
++  }
++
++  // Word by word: keep the best exact-ish hit.
++  const words = lowered.split(/[\s,.\-+/]+/).filter((w) => w.length >= 2);
++  let best: { score: number; category: string; subCategory: string } | null = null;
++  for (const w of words) {
++    const hits = run(w);
++    if (hits.length === 0) continue;
++    const top = hits[0];
++    if (top.score >= 90 && (!best || top.score > best.score)) {
++      best = { score: top.score, category: top.categoryId, subCategory: top.subCategoryId };
++    }
++  }
++  return best ? { category: best.category, subCategory: best.subCategory } : null;
++}
++
++function detectCategory(
++  desc: string,
++  ctx: SmartEntryContext,
++  history: HistoryIndex
++): { category: string; subCategory: string; source: SmartEntrySource } | null {
++  const hist = lookupHistory(desc, history);
++  if (hist) return { category: hist.category, subCategory: hist.subCategory, source: 'history' };
++
++  const alias = lookupAlias(desc, ctx);
++  if (alias) return { ...alias, source: 'alias' };
++
++  const kw = lookupKeyword(desc, ctx.hiddenCategoryIds || []);
++  if (kw) return { ...kw, source: 'keyword' };
++  return null;
++}
++
++interface SegmentMeta {
++  date: string | null;
++  account: CashAccountId | null;
++  text: string;
++}
++
++function extractMeta(segment: string, today: string): SegmentMeta {
++  let text = ` ${segment} `.replace(/\s+/g, ' ').trim();
++  let date: string | null = null;
++  let account: CashAccountId | null = null;
++
++  // "N days ago"
++  const ago = /(?<=^|\s)(\d{1,2})\s*(?:days? ago|din age|দিন আগে)(?=$|\s)/i.exec(text);
++  if (ago) {
++    date = addDays(today, -Number(ago[1]));
++    text = text.replace(ago[0], ' ');
++  }
++
++  for (const rule of DATE_RULES) {
++    if (date) break;
++    const m = rule.re.exec(text);
++    if (m) {
++      date = addDays(today, rule.days);
++      text = text.replace(m[0], ' ');
++    }
++  }
++
++  // Explicit dates: 2026-12-15, 15/12, 15/12/2026
++  if (!date) {
++    const iso = /(?<=^|\s)(\d{4})-(\d{2})-(\d{2})(?=$|\s)/.exec(text);
++    if (iso && isValidIsoDate(iso[0].trim())) {
++      date = iso[0].trim();
++      text = text.replace(iso[0], ' ');
++    } else {
++      const dm = /(?<=^|\s)(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?=$|\s)/.exec(text);
++      if (dm) {
++        const year = dm[3] ? (dm[3].length === 2 ? 2000 + Number(dm[3]) : Number(dm[3])) : Number(today.slice(0, 4));
++        const candidate = `${year}-${String(Number(dm[2])).padStart(2, '0')}-${String(Number(dm[1])).padStart(2, '0')}`;
++        if (isValidIsoDate(candidate)) {
++          date = candidate;
++          text = text.replace(dm[0], ' ');
++        }
++      }
++    }
++  }
++
++  for (const rule of ACCOUNT_RULES) {
++    const m = rule.re.exec(text);
++    if (m) {
++      account = rule.account;
++      text = text.replace(m[0], ' ');
++      break;
++    }
++  }
++
++  if (date && date > today) date = null; // future dates are ignored
++  return { date, account, text: text.replace(/\s+/g, ' ').trim() };
++}
++
++const NUMBER_RE = /^৳?(\d+(?:\.\d+)?)(k)?(?:tk|taka|bdt|টাকা)?(?:\/-)?$/i;
++
++interface Token {
++  text: string;
++  amount?: number;
++}
++
++function tokenize(text: string): Token[] {
++  const raw = text.split(/\s+/).filter(Boolean);
++  const tokens: Token[] = [];
++  for (let i = 0; i < raw.length; i++) {
++    const t = raw[i];
++    if (CURRENCY_WORDS.has(t.toLowerCase())) continue; // stray currency word
++    const m = NUMBER_RE.exec(t);
++    if (m) {
++      const next = (raw[i + 1] || '').toLowerCase();
++      if (UNIT_WORDS.has(next)) {
++        tokens.push({ text: t }); // a quantity ("100 ml"), not the amount
++        continue;
++      }
++      const value = Number(m[1]) * (m[2] ? 1000 : 1);
++      tokens.push({ text: t, amount: Math.round(value * 100) / 100 });
++      continue;
++    }
++    tokens.push({ text: t });
++  }
++  return tokens;
++}
++
++function splitSegments(input: string): string[] {
++  const protectedThousands = input.replace(/(\d),(?=\d{3}(?:\D|$))/g, '$1');
++  const coarse = protectedThousands
++    .split(/\n|;|\||(?<!\d),|,(?!\d)/)
++    .map((s) => s.trim())
++    .filter(Boolean);
++
++  const out: string[] = [];
++  for (const seg of coarse) {
++    const parts = seg.split(/\s(?:\+|&|and|এবং|আর|ও)\s/i).map((s) => s.trim()).filter(Boolean);
++    if (parts.length > 1 && parts.every((p) => /\d/.test(p))) {
++      out.push(...parts);
++    } else {
++      out.push(seg);
++    }
++  }
++  return out;
++}
++
++/** Splits one segment into groups when it holds several amounts ("coffee 10 rickshaw 20"). */
++function groupTokens(tokens: Token[]): Token[][] {
++  const amountIdx = tokens.map((t, i) => (t.amount !== undefined ? i : -1)).filter((i) => i >= 0);
++  if (amountIdx.length <= 1) return [tokens];
++
++  const amountFirst = tokens[0].amount !== undefined;
++  const groups: Token[][] = [];
++  if (amountFirst) {
++    amountIdx.forEach((start, n) => {
++      const end = n + 1 < amountIdx.length ? amountIdx[n + 1] : tokens.length;
++      groups.push(tokens.slice(start, end));
++    });
++  } else {
++    let from = 0;
++    amountIdx.forEach((idx, n) => {
++      const end = n === amountIdx.length - 1 ? tokens.length : idx + 1;
++      groups.push(tokens.slice(from, end));
++      from = end;
++    });
++  }
++  return groups;
++}
++
++export function parseSmartEntries(input: string, ctx: SmartEntryContext): SmartEntryDraft[] {
++  const normalized = toAsciiDigits(input || '').replace(/৳/g, ' ৳ ');
++  const segments = splitSegments(normalized);
++  const history = buildHistoryIndex(ctx.expenses);
++  const drafts: SmartEntryDraft[] = [];
++
++  for (const segment of segments) {
++    const meta = extractMeta(segment, ctx.today);
++    const tokens = tokenize(meta.text);
++    if (tokens.length === 0) continue;
++
++    for (const group of groupTokens(tokens)) {
++      const amountToken =
++        group.find((t) => t.amount !== undefined && group.indexOf(t) === (group[0].amount !== undefined ? 0 : group.length - 1)) ||
++        group.find((t) => t.amount !== undefined);
++      const amount = amountToken?.amount ?? null;
++      const note = group
++        .filter((t) => t !== amountToken)
++        .map((t) => t.text)
++        .join(' ')
++        .replace(/^[\s,.\-:]+|[\s,.\-:]+$/g, '')
++        .trim();
++
++      const found = note ? detectCategory(note, ctx, history) : null;
++      drafts.push({
++        id: `se_${drafts.length}`,
++        amount,
++        note,
++        date: meta.date || ctx.today,
++        account: meta.account || ctx.defaultAccount,
++        category: found?.category || 'others',
++        subCategory: found?.subCategory || 'general',
++        source: found?.source || 'none',
++        needsCategory: !found,
++      });
++    }
++  }
++  return drafts;
++}

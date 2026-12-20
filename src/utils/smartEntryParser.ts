@@ -1,0 +1,414 @@
+import {
+  CashAccountId,
+  CategoryOverride,
+  CustomCategory,
+  CustomParentCategory,
+  ExpenseEntry,
+} from '../types';
+import { BUILTIN_SUBCATEGORIES, searchTwoLevelCategories } from './categories';
+
+/**
+ * Offline "smart entry" parser: turns text like "coffee 10, rickshaw 20 bkash, গতকাল lunch ১৫০"
+ * into draft expenses (amount, note, date, account, category). Category detection order:
+ *   1. the user's own history (same note used before -> same category, so it learns),
+ *   2. the app's category names and aliases,
+ *   3. a small built-in keyword list for everyday words.
+ * Nothing is saved here; the UI shows the drafts as a preview first.
+ */
+
+export type SmartEntrySource = 'history' | 'alias' | 'keyword' | 'none';
+
+export interface SmartEntryDraft {
+  id: string;
+  amount: number | null;
+  note: string;
+  date: string; // YYYY-MM-DD
+  account: CashAccountId;
+  category: string;
+  subCategory: string;
+  source: SmartEntrySource;
+  needsCategory: boolean;
+}
+
+export interface SmartEntryContext {
+  /** Today in local time, YYYY-MM-DD. */
+  today: string;
+  defaultAccount: CashAccountId;
+  expenses: ExpenseEntry[];
+  customCategories?: CustomCategory[];
+  customParentCategories?: CustomParentCategory[];
+  categoryOverrides?: Record<string, CategoryOverride>;
+  hiddenCategoryIds?: string[];
+}
+
+const BN_DIGITS = '০১২৩৪৫৬৭৮৯';
+
+function toAsciiDigits(input: string): string {
+  return input.replace(/[০-৯]/g, (d) => String(BN_DIGITS.indexOf(d)));
+}
+
+function addDays(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + deltaDays);
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  return `${dt.getFullYear()}-${mm}-${dd}`;
+}
+
+function isValidIsoDate(iso: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return false;
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return dt.getFullYear() === Number(m[1]) && dt.getMonth() === Number(m[2]) - 1 && dt.getDate() === Number(m[3]);
+}
+
+// Words are matched only when surrounded by whitespace / string edges (works for Bengali too).
+const B = '(?<=^|\\s)';
+const E = '(?=$|\\s)';
+
+const DATE_RULES: { re: RegExp; days: number }[] = [
+  { re: new RegExp(`${B}(?:day before yesterday|গত পরশু|গতপরশু|পরশু|পরশুদিন)${E}`, 'i'), days: -2 },
+  { re: new RegExp(`${B}(?:yesterday|গতকাল|গতকালকে)${E}`, 'i'), days: -1 },
+  { re: new RegExp(`${B}(?:today|আজ|আজকে)${E}`, 'i'), days: 0 },
+];
+
+const ACCOUNT_RULES: { re: RegExp; account: CashAccountId }[] = [
+  { re: new RegExp(`${B}(?:bkash|bikash|বিকাশ|বিকাস)${E}`, 'i'), account: 'bkash' },
+  { re: new RegExp(`${B}(?:bank|banks|ব্যাংক|ব্যাঙ্ক|card|কার্ড)${E}`, 'i'), account: 'bank' },
+  { re: new RegExp(`${B}(?:hand cash|handcash|cash|ক্যাশ|হাত খরচ)${E}`, 'i'), account: 'cash' },
+];
+
+const UNIT_WORDS = new Set([
+  'ml', 'l', 'ltr', 'liter', 'litre', 'kg', 'g', 'gm', 'gram', 'pcs', 'pc', 'piece', 'pieces',
+  'dozen', 'hali', 'হালি', 'কেজি', 'গ্রাম', 'লিটার', 'পিস', 'টি', 'টা', 'জন', 'ডজন',
+]);
+const CURRENCY_WORDS = new Set(['tk', 'taka', 'bdt', 'টাকা', '৳', '/-']);
+
+// Everyday words that the category aliases do not already cover (validated against real ids).
+const KEYWORD_RULES: { words: string[]; category: string; subCategory: string }[] = [
+  { words: ['lunch', 'dinner', 'লাঞ্চ', 'ডিনার', 'biryani', 'biriyani', 'বিরিয়ানি', 'meal', 'খাওয়া'], category: 'food', subCategory: 'general' },
+  { words: ['fuchka', 'ফুচকা', 'chotpoti', 'চটপটি', 'shawarma', 'শর্মা', 'sandwich', 'ice cream', 'আইসক্রিম', 'juice', 'জুস'], category: 'food', subCategory: 'fast_food' },
+  { words: ['rice', 'চাল', 'dal', 'ডাল', 'egg', 'মাছ', 'fish', 'মাংস', 'meat', 'vegetable', 'vegetables', 'sugar', 'চিনি', 'milk', 'দুধ', 'flour', 'আটা'], category: 'food', subCategory: 'groceries' },
+  { words: ['flexiload', 'ফ্লেক্সিলোড', 'data pack', 'ডাটা'], category: 'bills', subCategory: 'internet_talktime' },
+  { words: ['medicine', 'tablet', 'ট্যাবলেট', 'syrup', 'সিরাপ'], category: 'health', subCategory: 'medicine' },
+  { words: ['taxi', 'ট্যাক্সি', 'cab'], category: 'transport', subCategory: 'general' },
+];
+
+export function normalizeNoteKey(raw: string): string {
+  return toAsciiDigits(raw)
+    .toLowerCase()
+    .replace(/[\u0964.,;:!?()[\]"'’‘“”\-_/\\+&|]+/g, ' ')
+    .replace(/\d+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+interface HistoryInfo {
+  category: string;
+  subCategory: string;
+  count: number;
+  last: number;
+}
+
+type HistoryIndex = Map<string, Map<string, HistoryInfo>>;
+
+function buildHistoryIndex(expenses: ExpenseEntry[]): HistoryIndex {
+  const index: HistoryIndex = new Map();
+  for (const e of expenses) {
+    if (!e.note || e.noteMeta || e.category === 'system' || e.category === 'savings') continue;
+    if (
+      e.linkedDebtTxId || e.linkedBazarTripId || e.linkedErrandId || e.linkedUpcomingId ||
+      e.linkedEstimatedId || e.linkedLoanId
+    ) {
+      continue;
+    }
+    const key = normalizeNoteKey(e.note);
+    if (key.length < 2) continue;
+    const sub = e.subCategory || 'general';
+    const pairKey = `${e.category}::${sub}`;
+    let byPair = index.get(key);
+    if (!byPair) {
+      byPair = new Map();
+      index.set(key, byPair);
+    }
+    const existing = byPair.get(pairKey);
+    if (existing) {
+      existing.count += 1;
+      existing.last = Math.max(existing.last, e.createdAt || 0);
+    } else {
+      byPair.set(pairKey, { category: e.category, subCategory: sub, count: 1, last: e.createdAt || 0 });
+    }
+  }
+  return index;
+}
+
+function pickBest(infos: HistoryInfo[]): HistoryInfo | null {
+  if (infos.length === 0) return null;
+  return [...infos].sort((a, b) => b.count - a.count || b.last - a.last)[0];
+}
+
+function lookupHistory(desc: string, index: HistoryIndex): HistoryInfo | null {
+  const key = normalizeNoteKey(desc);
+  if (key.length < 2) return null;
+
+  const exact = index.get(key);
+  if (exact) return pickBest([...exact.values()]);
+
+  const tokens = key.split(' ').filter((t) => t.length >= 2);
+  if (tokens.length === 0 || key.length < 3) return null;
+
+  const merged = new Map<string, HistoryInfo>();
+  for (const [noteKey, byPair] of index) {
+    const noteTokens = new Set(noteKey.split(' '));
+    if (!tokens.every((t) => noteTokens.has(t))) continue;
+    for (const [pairKey, info] of byPair) {
+      const cur = merged.get(pairKey);
+      if (cur) {
+        cur.count += info.count;
+        cur.last = Math.max(cur.last, info.last);
+      } else {
+        merged.set(pairKey, { ...info });
+      }
+    }
+  }
+  return pickBest([...merged.values()]);
+}
+
+function builtinPairExists(category: string, subCategory: string): boolean {
+  return BUILTIN_SUBCATEGORIES.some((s) => s.parentId === category && s.id === subCategory);
+}
+
+function lookupKeyword(desc: string, hidden: string[]): { category: string; subCategory: string } | null {
+  const lowered = ` ${desc.toLowerCase().replace(/\s+/g, ' ')} `;
+  for (const rule of KEYWORD_RULES) {
+    if (hidden.includes(rule.category)) continue;
+    if (!builtinPairExists(rule.category, rule.subCategory)) continue;
+    if (rule.words.some((w) => lowered.includes(` ${w.toLowerCase()} `))) {
+      return { category: rule.category, subCategory: rule.subCategory };
+    }
+  }
+  return null;
+}
+
+function lookupAlias(
+  desc: string,
+  ctx: SmartEntryContext
+): { category: string; subCategory: string } | null {
+  const run = (q: string) =>
+    searchTwoLevelCategories(
+      q,
+      ctx.customCategories || [],
+      ctx.customParentCategories || [],
+      ctx.categoryOverrides || {},
+      ctx.hiddenCategoryIds || [],
+      false
+    ).filter((m) => m.categoryId !== 'others' && m.categoryId !== 'savings');
+
+  const lowered = desc.toLowerCase().trim();
+  if (!lowered) return null;
+
+  // Whole phrase: accept only exact or "starts with" style matches (score >= 90).
+  const whole = run(lowered);
+  if (whole.length > 0 && whole[0].score >= 90) {
+    return { category: whole[0].categoryId, subCategory: whole[0].subCategoryId };
+  }
+
+  // Word by word: keep the best exact-ish hit.
+  const words = lowered.split(/[\s,.\-+/]+/).filter((w) => w.length >= 2);
+  let best: { score: number; category: string; subCategory: string } | null = null;
+  for (const w of words) {
+    const hits = run(w);
+    if (hits.length === 0) continue;
+    const top = hits[0];
+    if (top.score >= 90 && (!best || top.score > best.score)) {
+      best = { score: top.score, category: top.categoryId, subCategory: top.subCategoryId };
+    }
+  }
+  return best ? { category: best.category, subCategory: best.subCategory } : null;
+}
+
+function detectCategory(
+  desc: string,
+  ctx: SmartEntryContext,
+  history: HistoryIndex
+): { category: string; subCategory: string; source: SmartEntrySource } | null {
+  const hist = lookupHistory(desc, history);
+  if (hist) return { category: hist.category, subCategory: hist.subCategory, source: 'history' };
+
+  const alias = lookupAlias(desc, ctx);
+  if (alias) return { ...alias, source: 'alias' };
+
+  const kw = lookupKeyword(desc, ctx.hiddenCategoryIds || []);
+  if (kw) return { ...kw, source: 'keyword' };
+  return null;
+}
+
+interface SegmentMeta {
+  date: string | null;
+  account: CashAccountId | null;
+  text: string;
+}
+
+function extractMeta(segment: string, today: string): SegmentMeta {
+  let text = ` ${segment} `.replace(/\s+/g, ' ').trim();
+  let date: string | null = null;
+  let account: CashAccountId | null = null;
+
+  // "N days ago"
+  const ago = /(?<=^|\s)(\d{1,2})\s*(?:days? ago|din age|দিন আগে)(?=$|\s)/i.exec(text);
+  if (ago) {
+    date = addDays(today, -Number(ago[1]));
+    text = text.replace(ago[0], ' ');
+  }
+
+  for (const rule of DATE_RULES) {
+    if (date) break;
+    const m = rule.re.exec(text);
+    if (m) {
+      date = addDays(today, rule.days);
+      text = text.replace(m[0], ' ');
+    }
+  }
+
+  // Explicit dates: 2026-12-15, 15/12, 15/12/2026
+  if (!date) {
+    const iso = /(?<=^|\s)(\d{4})-(\d{2})-(\d{2})(?=$|\s)/.exec(text);
+    if (iso && isValidIsoDate(iso[0].trim())) {
+      date = iso[0].trim();
+      text = text.replace(iso[0], ' ');
+    } else {
+      const dm = /(?<=^|\s)(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?=$|\s)/.exec(text);
+      if (dm) {
+        const year = dm[3] ? (dm[3].length === 2 ? 2000 + Number(dm[3]) : Number(dm[3])) : Number(today.slice(0, 4));
+        const candidate = `${year}-${String(Number(dm[2])).padStart(2, '0')}-${String(Number(dm[1])).padStart(2, '0')}`;
+        if (isValidIsoDate(candidate)) {
+          date = candidate;
+          text = text.replace(dm[0], ' ');
+        }
+      }
+    }
+  }
+
+  for (const rule of ACCOUNT_RULES) {
+    const m = rule.re.exec(text);
+    if (m) {
+      account = rule.account;
+      text = text.replace(m[0], ' ');
+      break;
+    }
+  }
+
+  if (date && date > today) date = null; // future dates are ignored
+  return { date, account, text: text.replace(/\s+/g, ' ').trim() };
+}
+
+const NUMBER_RE = /^৳?(\d+(?:\.\d+)?)(k)?(?:tk|taka|bdt|টাকা)?(?:\/-)?$/i;
+
+interface Token {
+  text: string;
+  amount?: number;
+}
+
+function tokenize(text: string): Token[] {
+  const raw = text.split(/\s+/).filter(Boolean);
+  const tokens: Token[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const t = raw[i];
+    if (CURRENCY_WORDS.has(t.toLowerCase())) continue; // stray currency word
+    const m = NUMBER_RE.exec(t);
+    if (m) {
+      const next = (raw[i + 1] || '').toLowerCase();
+      if (UNIT_WORDS.has(next)) {
+        tokens.push({ text: t }); // a quantity ("100 ml"), not the amount
+        continue;
+      }
+      const value = Number(m[1]) * (m[2] ? 1000 : 1);
+      tokens.push({ text: t, amount: Math.round(value * 100) / 100 });
+      continue;
+    }
+    tokens.push({ text: t });
+  }
+  return tokens;
+}
+
+function splitSegments(input: string): string[] {
+  const protectedThousands = input.replace(/(\d),(?=\d{3}(?:\D|$))/g, '$1');
+  const coarse = protectedThousands
+    .split(/\n|;|\||(?<!\d),|,(?!\d)/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const out: string[] = [];
+  for (const seg of coarse) {
+    const parts = seg.split(/\s(?:\+|&|and|এবং|আর|ও)\s/i).map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 1 && parts.every((p) => /\d/.test(p))) {
+      out.push(...parts);
+    } else {
+      out.push(seg);
+    }
+  }
+  return out;
+}
+
+/** Splits one segment into groups when it holds several amounts ("coffee 10 rickshaw 20"). */
+function groupTokens(tokens: Token[]): Token[][] {
+  const amountIdx = tokens.map((t, i) => (t.amount !== undefined ? i : -1)).filter((i) => i >= 0);
+  if (amountIdx.length <= 1) return [tokens];
+
+  const amountFirst = tokens[0].amount !== undefined;
+  const groups: Token[][] = [];
+  if (amountFirst) {
+    amountIdx.forEach((start, n) => {
+      const end = n + 1 < amountIdx.length ? amountIdx[n + 1] : tokens.length;
+      groups.push(tokens.slice(start, end));
+    });
+  } else {
+    let from = 0;
+    amountIdx.forEach((idx, n) => {
+      const end = n === amountIdx.length - 1 ? tokens.length : idx + 1;
+      groups.push(tokens.slice(from, end));
+      from = end;
+    });
+  }
+  return groups;
+}
+
+export function parseSmartEntries(input: string, ctx: SmartEntryContext): SmartEntryDraft[] {
+  const normalized = toAsciiDigits(input || '').replace(/৳/g, ' ৳ ');
+  const segments = splitSegments(normalized);
+  const history = buildHistoryIndex(ctx.expenses);
+  const drafts: SmartEntryDraft[] = [];
+
+  for (const segment of segments) {
+    const meta = extractMeta(segment, ctx.today);
+    const tokens = tokenize(meta.text);
+    if (tokens.length === 0) continue;
+
+    for (const group of groupTokens(tokens)) {
+      const amountToken =
+        group.find((t) => t.amount !== undefined && group.indexOf(t) === (group[0].amount !== undefined ? 0 : group.length - 1)) ||
+        group.find((t) => t.amount !== undefined);
+      const amount = amountToken?.amount ?? null;
+      const note = group
+        .filter((t) => t !== amountToken)
+        .map((t) => t.text)
+        .join(' ')
+        .replace(/^[\s,.\-:]+|[\s,.\-:]+$/g, '')
+        .trim();
+
+      const found = note ? detectCategory(note, ctx, history) : null;
+      drafts.push({
+        id: `se_${drafts.length}`,
+        amount,
+        note,
+        date: meta.date || ctx.today,
+        account: meta.account || ctx.defaultAccount,
+        category: found?.category || 'others',
+        subCategory: found?.subCategory || 'general',
+        source: found?.source || 'none',
+        needsCategory: !found,
+      });
+    }
+  }
+  return drafts;
+}
