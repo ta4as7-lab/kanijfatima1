@@ -1,0 +1,86 @@
+--- a/src/utils/smartEntryParser.ts
++++ b/src/utils/smartEntryParser.ts
+@@ -6,13 +6,15 @@
+   ExpenseEntry,
+ } from '../types';
+ import { BUILTIN_SUBCATEGORIES, searchTwoLevelCategories } from './categories';
++import { mapBazarL1ToTwoLevelCategory, resolveBazarCatalog } from './bazarCatalog';
+ 
+ /**
+  * Offline "smart entry" parser: turns text like "coffee 10, rickshaw 20 bkash, গতকাল lunch ১৫০"
+  * into draft expenses (amount, note, date, account, category). Category detection order:
+  *   1. the user's own history (same note used before -> same category, so it learns),
+  *   2. the app's category names and aliases,
+- *   3. a small built-in keyword list for everyday words.
++ *   3. the Bazar item catalog (vegetables, fish, fruits, groceries... in Bengali and Banglish),
++ *   4. a small built-in keyword list for everyday words.
+  * Nothing is saved here; the UI shows the drafts as a preview first.
+  */
+ 
+@@ -190,6 +192,54 @@
+   return null;
+ }
+ 
++// Bazar catalog words (names and aliases, Bengali and English) -> expense category.
++let bazarWordIndex: Map<string, { category: string; subCategory: string }> | null = null;
++
++function getBazarWordIndex(): Map<string, { category: string; subCategory: string }> {
++  if (bazarWordIndex) return bazarWordIndex;
++  const index = new Map<string, { category: string; subCategory: string }>();
++  try {
++    const catalog = resolveBazarCatalog();
++    for (const node of catalog.l3) {
++      const mapped = mapBazarL1ToTwoLevelCategory(node.l1Id, node.l2Id);
++      if (mapped.category === 'others') continue;
++      const words = [node.nameBn, node.nameEn, ...(node.aliases || [])];
++      for (const w of words) {
++        const key = (w || '').toLowerCase().trim();
++        if (key.length >= 2 && !index.has(key)) index.set(key, mapped);
++      }
++    }
++  } catch {
++    // catalog unavailable: fall through to the other detectors
++  }
++  bazarWordIndex = index;
++  return index;
++}
++
++function lookupBazarCatalog(desc: string): { category: string; subCategory: string } | null {
++  const index = getBazarWordIndex();
++  const lowered = desc.toLowerCase().replace(/[.,;:!?()"'’‘“”]+/g, ' ').replace(/\s+/g, ' ').trim();
++  if (!lowered) return null;
++
++  const singular = (w: string) => (w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w);
++  const tryKey = (k: string) => index.get(k) || index.get(singular(k)) || null;
++
++  const whole = tryKey(lowered);
++  if (whole) return whole;
++
++  const words = lowered.split(' ').filter((w) => w.length >= 2);
++  // Two-word phrases first ("green chili", "কাঁচা মরিচ"), then single words.
++  for (let i = 0; i + 1 < words.length; i++) {
++    const hit = tryKey(`${words[i]} ${words[i + 1]}`);
++    if (hit) return hit;
++  }
++  for (const w of words) {
++    const hit = tryKey(w);
++    if (hit) return hit;
++  }
++  return null;
++}
++
+ function lookupAlias(
+   desc: string,
+   ctx: SmartEntryContext
+@@ -238,6 +288,11 @@
+   const alias = lookupAlias(desc, ctx);
+   if (alias) return { ...alias, source: 'alias' };
+ 
++  const bazar = lookupBazarCatalog(desc);
++  if (bazar && !(ctx.hiddenCategoryIds || []).includes(bazar.category)) {
++    return { ...bazar, source: 'keyword' };
++  }
++
+   const kw = lookupKeyword(desc, ctx.hiddenCategoryIds || []);
+   if (kw) return { ...kw, source: 'keyword' };
+   return null;
