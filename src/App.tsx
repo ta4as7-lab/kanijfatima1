@@ -9140,7 +9140,30 @@ export default function App() {
         <div className="max-w-[480px] w-full mx-auto px-4 pt-3">
           {activeTab === 'home' && (
             <>
-              <SmartAddBar lang={lang} defaultAccount={(['bkash','bank','cash'].includes(data.settings.lastUsedAccount) ? data.settings.lastUsedAccount : 'cash') as 'bkash'|'bank'|'cash'} expenses={data.expenses} customCategories={data.customCategories} customParentCategories={data.customParentCategories} categoryOverrides={data.categoryOverrides} onCreateCustomCategory={handleCreateCustomCategory} onSave={(entry) => handleSaveExpense(entry)} onNotify={notify} />
+              <SmartAddBar
+                lang={lang}
+                defaultAccount={
+                  (['bkash', 'bank', 'cash'].includes(data.settings.lastUsedAccount)
+                    ? data.settings.lastUsedAccount
+                    : 'cash') as 'bkash' | 'bank' | 'cash'
+                }
+                expenses={data.expenses}
+                customCategories={data.customCategories}
+                customParentCategories={data.customParentCategories}
+                categoryOverrides={data.categoryOverrides}
+                friends={data.friends}
+                bazarCatalog={resolveBazarCatalog(data.bazarCustomNodes, true)}
+                bazarItemMeta={data.bazarItemMeta}
+                bazarActiveList={data.bazarList}
+                onCreateCustomCategory={handleCreateCustomCategory}
+                onSave={(entry, editId, options) =>
+                  handleSaveExpense(entry, editId, options)
+                }
+                onAddBazarItem={handleAddBazarItem}
+                onAddFriend={handleAddFriend}
+                onSaveDebtTransaction={handleSaveDebtTransaction}
+                onNotify={notify}
+              />
               <HomeView
               data={data}
               selectedMonth={selectedMonth}

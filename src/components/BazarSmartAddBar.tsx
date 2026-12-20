@@ -128,7 +128,7 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
               </p>
               {aiErrorMessage && (
                 <p className="text-[10px] text-slate-400 dark:text-slate-500 break-words font-mono mt-0.5">
-                  {aiErrorMessage.slice(0, 120)}
+                  {aiErrorMessage.slice(0, 160)}
                 </p>
               )}
             </div>

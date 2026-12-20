@@ -419,7 +419,7 @@ export function parseAmountAndDate(text: string): ParsedAmountAndDate {
       .map(escapeRegExp)
       .join('|');
     const dowRe = new RegExp(
-      `(?:(next|this|on|by|আগামী|সামনের)\\s+)?(${dowPattern})(?=$|[\\s,;])`,
+      `(?:^|[\\s,;])(?:(next|this|on|by|আগামী|সামনের)\\s+)?(${dowPattern})(?=$|[\\s,;])`,
       'iu'
     );
     const dowHit = working.match(dowRe);
@@ -431,7 +431,7 @@ export function parseAmountAndDate(text: string): ParsedAmountAndDate {
           targetDow,
           prefix === 'next' || prefix === 'আগামী' || prefix === 'সামনের'
         );
-        matchedTokens.push(dowHit[0]);
+        matchedTokens.push(dowHit[0].trim());
         working = working.replace(dowHit[0], ' ');
       }
     }
@@ -651,12 +651,18 @@ const DEBT_STOPWORDS = [
   'credt',
   'ক্রেডিট',
   'dilam',
+  'dilo',
+  'diloo',
   'disi',
   'dichi',
   'diyechi',
+  'diyeche',
   'দিলাম',
+  'দিল',
+  'দিয়েছে',
   'দিয়েছি',
   'দিছি',
+  'দিছে',
   'nilam',
   'nisi',
   'nichi',
@@ -665,10 +671,13 @@ const DEBT_STOPWORDS = [
   'নিয়েছি',
   'নিছি',
   'ferot',
+  'ferat',
   'phert',
   'ফেরত',
   'paid',
   'repaid',
+  'repay',
+  'returned',
   'shodh',
   'shod',
   'শোধ',

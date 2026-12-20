@@ -12,6 +12,7 @@ import {
   normalizeBazarSearchText,
   ResolvedBazarCatalog,
 } from './bazarCatalog';
+import { getGeminiKey } from './smartEntry';
 
 export interface BazarSmartItem {
   raw?: string;
@@ -405,70 +406,147 @@ export function parseBazarLocal(
   return items;
 }
 
+const GEMINI_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'gemini-flash-latest',
+] as const;
+
+function buildDiagnosticError(
+  url: string,
+  status: number,
+  contentType: string,
+  rawBody: string,
+  apiKey?: string
+): string {
+  let host = 'unknown';
+  try {
+    host = new URL(url, 'https://invalid.local').host;
+  } catch {
+    host = 'unknown';
+  }
+  const ct = (contentType || 'unknown').split(';')[0].trim() || 'unknown';
+  let clean = sanitizeErrorMessage(String(rawBody || ''));
+  if (apiKey) clean = clean.split(apiKey).join('[REDACTED]');
+  const snippet = clean
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  return `${host} · HTTP ${status} · ${ct} · ${snippet || 'empty'}`;
+}
+
 export async function parseBazarWithGemini(
   text: string
 ): Promise<BazarSmartItem[]> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 20000);
-  try {
-    let res: Response;
-    try {
-      res = await fetch('/api/bazar-smart-add/parse', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-        signal: ctrl.signal,
-      });
-    } catch {
-      throw new Error('Network/timeout');
-    }
-
-    if (!res.ok) {
-      const ct = res.headers.get('content-type') || '';
-      const errJson = ct.toLowerCase().includes('json')
-        ? await res.json().catch(() => null)
-        : null;
-      const errMsg =
-        typeof errJson?.error === 'string'
-          ? errJson.error
-          : errJson?.error?.message || '';
-      throw new Error(`HTTP ${res.status}: ${sanitizeErrorMessage(String(errMsg))}`);
-    }
-
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.toLowerCase().includes('json')) {
-      throw new Error('Unexpected non-JSON response');
-    }
-
-    const data = (await res.json()) as { items?: Array<Record<string, unknown>> };
-    const rawItems = Array.isArray(data?.items) ? data.items : [];
-
-    const out: BazarSmartItem[] = [];
-    rawItems.forEach((it) => {
-      const name = String(it.name || '').trim();
-      if (!name) return;
-      const qtyNum = it.qty !== null && it.qty !== undefined ? Number(it.qty) : null;
-      const qty = Number.isFinite(qtyNum) && (qtyNum as number) > 0 ? (qtyNum as number) : null;
-      const rawUnit = String(it.unit || '').toLowerCase().trim();
-      const unit = VALID_UNITS.has(rawUnit as BazarUnit) ? (rawUnit as BazarUnit) : null;
-      const priceNum = it.price !== null && it.price !== undefined ? Number(it.price) : null;
-      const price = Number.isFinite(priceNum) && (priceNum as number) > 0 ? (priceNum as number) : null;
-      const shopName =
-        typeof it.shopName === 'string' && it.shopName.trim() ? it.shopName.trim() : null;
-      out.push({
-        raw: name,
-        name,
-        nameText: name,
-        qty,
-        unit,
-        price,
-        shopName,
-      });
-    });
-    return out;
-  } finally {
-    clearTimeout(timer);
+  const apiKey = getGeminiKey();
+  if (!apiKey) {
+    throw new Error('generativelanguage.googleapis.com · HTTP 0 · local · No API key saved');
   }
+
+  const prompt = [
+    'Parse grocery/bazar shopping items from this input (English, Bengali, or Banglish) into JSON { "items": [...] }.',
+    'Each item: { name (string), qty (number|null), unit ("g"|"kg"|"l"|"ml"|"pcs"|"hali"|"dozen"|"packet"|"bundle"|"service"|null), price (number|null), shopName (string|null) }.',
+    'Rules:',
+    '- note / name must be the item\'s CORRECTLY SPELLED name, fix typos and phonetic spellings (for example \'cofi\' -> \'Coffee\', \'ricsha\' -> \'Rickshaw\', \'peyaj\' -> \'Onion\' in English UI, \'কফি\' for Bengali). Keep the language the user typed in. Do not copy a misspelled word.',
+    `Input: ${JSON.stringify(text)}`,
+  ].join('\n');
+
+  const body = {
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+    },
+  };
+
+  let lastError = 'generativelanguage.googleapis.com · HTTP 0 · network · Network/timeout';
+
+  for (let i = 0; i < GEMINI_MODELS.length; i++) {
+    const model = GEMINI_MODELS[i];
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    try {
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify(body),
+          signal: ctrl.signal,
+        });
+      } catch {
+        lastError = buildDiagnosticError(url, 0, 'network', 'Network/timeout', apiKey);
+        if (i < GEMINI_MODELS.length - 1) continue;
+        throw new Error(lastError);
+      }
+
+      const contentType = res.headers.get('content-type') || '';
+
+      if (!res.ok) {
+        const rawErr = await res.text().catch(() => '');
+        lastError = buildDiagnosticError(url, res.status, contentType, rawErr, apiKey);
+        if (res.status === 400 || res.status === 403) {
+          throw new Error(lastError);
+        }
+        if ([404, 429, 500, 503].includes(res.status) && i < GEMINI_MODELS.length - 1) {
+          continue;
+        }
+        throw new Error(lastError);
+      }
+
+      if (!contentType.toLowerCase().includes('json')) {
+        const rawText = await res.text().catch(() => '');
+        throw new Error(buildDiagnosticError(url, res.status, contentType, rawText, apiKey));
+      }
+
+      const rawJson = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const aiText = rawJson?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      const cleaned = aiText
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      const data = (cleaned ? JSON.parse(cleaned) : {}) as {
+        items?: Array<Record<string, unknown>>;
+      };
+      const rawItems = Array.isArray(data?.items) ? data.items : [];
+
+      const out: BazarSmartItem[] = [];
+      rawItems.forEach((it) => {
+        const name = String(it.name || '').trim();
+        if (!name) return;
+        const qtyNum = it.qty !== null && it.qty !== undefined ? Number(it.qty) : null;
+        const qty = Number.isFinite(qtyNum) && (qtyNum as number) > 0 ? (qtyNum as number) : null;
+        const rawUnit = String(it.unit || '').toLowerCase().trim();
+        const unit = VALID_UNITS.has(rawUnit as BazarUnit) ? (rawUnit as BazarUnit) : null;
+        const priceNum = it.price !== null && it.price !== undefined ? Number(it.price) : null;
+        const price = Number.isFinite(priceNum) && (priceNum as number) > 0 ? (priceNum as number) : null;
+        const shopName =
+          typeof it.shopName === 'string' && it.shopName.trim() ? it.shopName.trim() : null;
+        out.push({
+          raw: name,
+          name,
+          nameText: name,
+          qty,
+          unit,
+          price,
+          shopName,
+        });
+      });
+      return out;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  throw new Error(lastError);
 }
 
 export async function smartParseBazar(
