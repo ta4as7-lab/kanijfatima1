@@ -43,7 +43,8 @@ export function setGeminiModel(model: string): void {
   }
 }
 
-const SERVER_AI_URL = '/api/ai/json';
+export const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
+const SERVER_AI_URL = `${API_BASE}/api/ai/json`;
 const TIMEOUT_MS = 30000;
 const MAX_RETRIES = 1;
 
@@ -152,23 +153,30 @@ async function postJsonOnce(
   } catch {
     /* not json */
   }
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const looksLikeHtml = contentType.includes('text/html') || /^\s*<!doctype|^\s*<html/i.test(text);
   if (!res.ok) {
-    const msg =
-      (typeof json?.error === 'string' ? json.error : json?.error?.message) ||
-      json?.message ||
-      text ||
-      res.statusText ||
-      '';
-    const retryable = res.status === 429 || res.status === 500 || res.status === 503;
+    const msg = looksLikeHtml
+      ? 'Server returned HTML, check VITE_API_BASE'
+      : (typeof json?.error === 'string' ? json.error : json?.error?.message) ||
+        json?.message ||
+        text ||
+        res.statusText ||
+        '';
+    const retryable = !looksLikeHtml && (res.status === 429 || res.status === 500 || res.status === 503);
     throw Object.assign(new Error(formatHttpError(url, res.status, String(msg), elapsedMs)), {
       status: res.status,
       retryable,
     });
   }
   if (json === null || typeof json?.text !== 'string') {
-    const detail = short(redactKeys(text), 120);
+    if (json === null || looksLikeHtml) {
+      throw new Error(
+        `Server returned HTML, check VITE_API_BASE · ${host} · ${took} · HTTP ${res.status}`
+      );
+    }
     throw new Error(
-      `Server endpoint not reachable · ${host} · ${took} · HTTP ${res.status}${detail ? `: ${detail}` : ''}`
+      `Server endpoint not reachable · ${host} · ${took} · HTTP ${res.status}`
     );
   }
   return { status: res.status, json, elapsedMs };

@@ -19,6 +19,7 @@ import { isNativeCapacitor } from '../utils/notifications';
 import { blobToBase64, getNativePlugins } from '../utils/nativeFiles';
 import { emitSavedFileNotice } from '../utils/deviceSavedFiles';
 import { deliverFileOrFallback } from '../utils/exports';
+import { API_BASE } from '../utils/aiClient';
 import { generateReportPdfOnDevice } from '../utils/onDevicePdf';
 import {
   buildCompactReportPayload,
@@ -222,9 +223,11 @@ export const ReportPdfModal: React.FC<ReportPdfModalProps> = ({
       controller.signal.addEventListener('abort', abortServer);
       const timeoutId = setTimeout(abortServer, 45_000);
       try {
-        const endpoint = isNative
-          ? `${resolveServerBaseOrigin()}/api/report-pdf`
-          : '/api/report-pdf';
+        const endpoint = API_BASE
+          ? `${API_BASE}/api/report-pdf`
+          : isNative
+            ? `${resolveServerBaseOrigin()}/api/report-pdf`
+            : `${API_BASE}/api/report-pdf`;
 
         const response = await fetch(endpoint, {
           method: 'POST',

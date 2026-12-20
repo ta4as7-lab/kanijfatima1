@@ -277,6 +277,14 @@ function isAllowedCorsOrigin(origin: string | undefined, hostHeader: string | un
   ) {
     return true;
   }
+  const appUrl = process.env.APP_URL?.trim();
+  if (appUrl) {
+    try {
+      if (origin === new URL(appUrl).origin) return true;
+    } catch {
+      if (origin === appUrl.replace(/\/$/, '')) return true;
+    }
+  }
   if (hostHeader && (origin === `https://${hostHeader}` || origin === `http://${hostHeader}`)) {
     return true;
   }
@@ -291,7 +299,7 @@ function applyApiCors(req: Request, res: Response): void {
   if (origin && isAllowedCorsOrigin(origin, req.headers.host)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
     res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
   }
@@ -302,6 +310,15 @@ async function startServer(): Promise<void> {
 
   app.disable('x-powered-by');
   app.use(express.json({ limit: '4mb' }));
+
+  app.use('/api', (req, res, next) => {
+    applyApiCors(req, res);
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
   app.options('/api/report-pdf', (req, res) => {
     applyApiCors(req, res);
