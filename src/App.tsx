@@ -178,6 +178,7 @@ import { TrashModal } from './components/TrashModal';
 import { ReportKind, ReportImageModal } from './components/ReportImageModal';
 import { ReportPdfModal } from './components/ReportPdfModal';
 import { SavedFilesModal } from './components/SavedFilesModal';
+import { SmartAddBar } from './components/SmartAddBar';
 import { shareFile } from './utils/exports';
 import {
   emitExternalBackupShared,
@@ -9138,7 +9139,9 @@ export default function App() {
       >
         <div className="max-w-[480px] w-full mx-auto px-4 pt-3">
           {activeTab === 'home' && (
-            <HomeView
+            <>
+              <SmartAddBar lang={lang} defaultAccount={(['bkash','bank','cash'].includes(data.settings.lastUsedAccount) ? data.settings.lastUsedAccount : 'cash') as 'bkash'|'bank'|'cash'} expenses={data.expenses} customCategories={data.customCategories} customParentCategories={data.customParentCategories} categoryOverrides={data.categoryOverrides} onCreateCustomCategory={handleCreateCustomCategory} onSave={(entry) => handleSaveExpense(entry)} onNotify={notify} />
+              <HomeView
               data={data}
               selectedMonth={selectedMonth}
               onChangeMonth={setSelectedMonth}
@@ -9251,6 +9254,7 @@ export default function App() {
               }}
               onNotify={notify}
             />
+            </>
           )}
 
           {activeTab === 'expenses' && (
