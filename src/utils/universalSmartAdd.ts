@@ -17,7 +17,7 @@ import {
 import { ResolvedBazarCatalog } from './bazarCatalog';
 import { BazarSmartItem, parseBazarLocal } from './bazarSmartAdd';
 import { SmartAddContext, parseLocal } from './smartAdd';
-import { getAiKey, hasAnyAiKey } from './aiClient';
+import { hasAnyAiKey } from './aiClient';
 import {
   callGeminiJson,
   fixNoteSpelling,
@@ -151,14 +151,9 @@ function makeKey(prefix: string, idx: number): string {
 }
 
 function sanitizeErrorMessage(msg: string): string {
-  let out = String(msg || '')
+  return String(msg || '')
     .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]')
     .replace(/gsk_[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
-  const geminiKey = getAiKey('gemini');
-  const groqKey = getAiKey('groq');
-  if (geminiKey) out = out.split(geminiKey).join('[REDACTED]');
-  if (groqKey) out = out.split(groqKey).join('[REDACTED]');
-  return out;
 }
 
 function matchFriend(

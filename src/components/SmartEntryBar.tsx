@@ -2,8 +2,8 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
-  KeyRound,
   Loader2,
+  RotateCcw,
   Send,
   Sparkles,
   X,
@@ -28,9 +28,11 @@ import {
   parseSmartItemsOffline,
   resolveUnknownItemsWithAi,
 } from '../utils/smartEngine';
-import { useAiKeyStatus } from '../hooks/useAiKey';
+import {
+  classifyAiError,
+  isServerAiRouteAllowed,
+} from '../utils/aiClient';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { AiKeySheet } from './AiKeySheet';
 import { CategoryPicker } from './CategoryPicker';
 
 interface SmartEntrySaveOptions {
@@ -71,6 +73,15 @@ const ACCOUNT_OPTIONS: Array<{ id: CashAccountId; en: string; bn: string }> = [
   { id: 'bank', en: 'Bank', bn: 'ব্যাংক' },
 ];
 
+const shortAiReason = (raw: string): string => {
+  const cleaned = raw.replace(/^gemini:\s*/i, '').trim();
+  const primary = cleaned.split(' · ')[0]?.trim() || cleaned;
+  if (/VITE_API_BASE|Server returned HTML|Server endpoint not configured/i.test(primary)) {
+    return 'AI service is unavailable in this app';
+  }
+  return (primary || 'AI request failed').slice(0, 100);
+};
+
 export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
   lang,
   defaultAccount,
@@ -84,13 +95,12 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
 }) => {
   const isEn = lang === 'en';
   const isOnline = useOnlineStatus();
-  const { hasKey: hasAiKey } = useAiKeyStatus();
 
   const [text, setText] = useState('');
   const [items, setItems] = useState<SmartItem[] | null>(null);
   const [pendingAiKeys, setPendingAiKeys] = useState<Set<string>>(() => new Set());
-  const [showKeyHint, setShowKeyHint] = useState(false);
-  const [showKeySheet, setShowKeySheet] = useState(false);
+  const [aiSkippedReason, setAiSkippedReason] = useState<'no-key' | 'error' | 'offline' | null>(null);
+  const [rowAiErrors, setRowAiErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
 
@@ -112,6 +122,14 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
     );
   }, [items]);
 
+  const buildCtx = (): SmartEngineContext => ({
+    customCategories,
+    customParents: customParentCategories,
+    expenses,
+    defaultAccount,
+    categoryOverrides,
+  });
+
   const handleSubmit = async () => {
     const raw = text.trim();
     if (!raw) return;
@@ -119,22 +137,17 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
     const seq = ++seqRef.current;
     editedKeysRef.current = new Set();
     removedKeysRef.current = new Set();
-    setShowKeyHint(false);
+    setAiSkippedReason(null);
+    setRowAiErrors({});
+    setPendingAiKeys(new Set());
     setRowErrors({});
 
-    const ctx: SmartEngineContext = {
-      customCategories,
-      customParents: customParentCategories,
-      expenses,
-      defaultAccount,
-      categoryOverrides,
-    };
+    const ctx = buildCtx();
 
     // Step A: Instant offline parsing
     const offline = parseSmartItemsOffline(raw, ctx);
     if (offline.length === 0) {
       setItems(null);
-      setPendingAiKeys(new Set());
       onNotify(
         isEn
           ? 'Nothing detected. Example: rice 600, rickshaw 40'
@@ -148,32 +161,57 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
     // Step B: Identify unknown items only (known items never trigger network calls)
     const unknown = offline.filter(isSmartItemUnknown);
     if (unknown.length === 0) {
-      setPendingAiKeys(new Set());
       return;
     }
 
-    // If offline, skip Step C silently (no error, no key hint)
+    // If offline, skip Step C silently (no error, no key hint, no spinner)
     if (!isOnline) {
-      setPendingAiKeys(new Set());
+      setAiSkippedReason('offline');
+      return;
+    }
+
+    if (!isServerAiRouteAllowed()) {
+      setAiSkippedReason('no-key');
       return;
     }
 
     const unknownKeySet = new Set(unknown.map((u) => u.key));
     setPendingAiKeys(unknownKeySet);
 
-    // Step C: One batched online AI check for unknown items only
+    // Step C: One batched online server AI check for unknown items only
     try {
       const res = await resolveUnknownItemsWithAi(offline, ctx, { isOnline });
       if (seq !== seqRef.current) return;
 
-      setPendingAiKeys(new Set());
+      if (res.aiSkippedReason === 'offline') {
+        setAiSkippedReason('offline');
+        return;
+      }
 
-      if (res.aiSkippedReason === 'no-key' || res.aiSkippedReason === 'error') {
-        setShowKeyHint(true);
+      if (res.aiSkippedReason === 'no-key') {
+        setAiSkippedReason('no-key');
+        return;
+      }
+
+      if (res.aiSkippedReason === 'error') {
+        const reason = shortAiReason(
+          res.aiError || classifyAiError(new Error('AI request failed'))
+        );
+        setAiSkippedReason('error');
+        setRowAiErrors(() => {
+          const next: Record<string, string> = {};
+          unknownKeySet.forEach((k) => {
+            if (!editedKeysRef.current.has(k) && !removedKeysRef.current.has(k)) {
+              next[k] = reason;
+            }
+          });
+          return next;
+        });
         return;
       }
 
       if (res.usedAi) {
+        setAiSkippedReason(null);
         const byKey = new Map(res.items.map((it) => [it.key, it]));
         setItems((prev) => {
           if (!prev) return prev;
@@ -198,10 +236,129 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
           });
         });
       }
-    } catch {
+    } catch (err: unknown) {
       if (seq !== seqRef.current) return;
-      setPendingAiKeys(new Set());
-      setShowKeyHint(true);
+      const reason = shortAiReason(classifyAiError(err));
+      setAiSkippedReason('error');
+      setRowAiErrors(() => {
+        const next: Record<string, string> = {};
+        unknownKeySet.forEach((k) => {
+          if (!editedKeysRef.current.has(k) && !removedKeysRef.current.has(k)) {
+            next[k] = reason;
+          }
+        });
+        return next;
+      });
+    } finally {
+      if (seq === seqRef.current) {
+        setPendingAiKeys(new Set());
+      }
+    }
+  };
+
+  const handleRetryRow = async (key: string) => {
+    const target = items?.find((it) => it.key === key);
+    if (!target || pendingAiKeys.has(key)) return;
+
+    const batchSeq = seqRef.current;
+    if (!isOnline) {
+      setAiSkippedReason('offline');
+      setRowAiErrors((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
+
+    if (!isServerAiRouteAllowed()) {
+      setAiSkippedReason('no-key');
+      setRowAiErrors((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
+
+    setRowAiErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setPendingAiKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+
+    try {
+      const ctx = buildCtx();
+      const res = await resolveUnknownItemsWithAi([target], ctx, { isOnline });
+      if (batchSeq !== seqRef.current || removedKeysRef.current.has(key)) return;
+
+      if (res.aiSkippedReason === 'offline') {
+        setAiSkippedReason('offline');
+        return;
+      }
+
+      if (res.aiSkippedReason === 'no-key') {
+        setAiSkippedReason('no-key');
+        return;
+      }
+
+      if (res.aiSkippedReason === 'error') {
+        const reason = shortAiReason(
+          res.aiError || classifyAiError(new Error('AI request failed'))
+        );
+        setAiSkippedReason('error');
+        setRowAiErrors((prev) => ({ ...prev, [key]: reason }));
+        return;
+      }
+
+      if (res.usedAi) {
+        const updated = res.items.find((it) => it.key === key);
+        if (updated && updated.source === 'ai') {
+          setItems((prev) =>
+            prev
+              ? prev.map((cur) =>
+                  cur.key === key && !removedKeysRef.current.has(key)
+                    ? {
+                        ...updated,
+                        amount: cur.amount,
+                        date: cur.date,
+                        account: cur.account,
+                        missingAmount: cur.missingAmount,
+                      }
+                    : cur
+                )
+              : prev
+          );
+          setRowAiErrors((prev) => {
+            if (!prev[key]) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        }
+      }
+    } catch (err: unknown) {
+      if (batchSeq !== seqRef.current || removedKeysRef.current.has(key)) return;
+      const reason = shortAiReason(classifyAiError(err));
+      setAiSkippedReason('error');
+      setRowAiErrors((prev) => ({ ...prev, [key]: reason }));
+    } finally {
+      if (batchSeq === seqRef.current) {
+        setPendingAiKeys((prev) => {
+          if (!prev.has(key)) return prev;
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      }
     }
   };
 
@@ -210,6 +367,14 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
     setItems((prev) =>
       prev ? prev.map((it) => (it.key === key ? { ...it, ...patch } : it)) : prev
     );
+    if (patch.parentId !== undefined || patch.subId !== undefined) {
+      setRowAiErrors((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
     if (patch.amount !== undefined && Number.isFinite(patch.amount) && patch.amount > 0) {
       setRowErrors((prev) => {
         if (!prev[key]) return prev;
@@ -228,6 +393,12 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
       next.delete(key);
       return next;
     });
+    setRowAiErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
     setItems((prev) => {
       if (!prev) return null;
       const next = prev.filter((it) => it.key !== key);
@@ -239,7 +410,8 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
     seqRef.current += 1;
     setItems(null);
     setPendingAiKeys(new Set());
-    setShowKeyHint(false);
+    setAiSkippedReason(null);
+    setRowAiErrors({});
     setRowErrors({});
   };
 
@@ -326,7 +498,8 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
       setText('');
       setItems(null);
       setPendingAiKeys(new Set());
-      setShowKeyHint(false);
+      setAiSkippedReason(null);
+      setRowAiErrors({});
       setRowErrors({});
       onNotify(
         isEn
@@ -365,19 +538,6 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
         />
         <button
           type="button"
-          onClick={() => setShowKeySheet(true)}
-          aria-label={isEn ? 'AI key' : 'AI কী'}
-          title={isEn ? 'AI key' : 'AI কী'}
-          className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl shrink-0 transition-colors ${
-            hasAiKey
-              ? 'text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10'
-              : 'text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <KeyRound className="w-4 h-4" />
-        </button>
-        <button
-          type="button"
           onClick={() => void handleSubmit()}
           disabled={!text.trim()}
           aria-label={isEn ? 'Detect entries' : 'শনাক্ত করুন'}
@@ -409,24 +569,11 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
             </button>
           </div>
 
-          {showKeyHint && (
-            <button
-              type="button"
-              onClick={() => setShowKeySheet(true)}
-              className="w-full flex items-center gap-1.5 text-left rounded-xl px-2.5 py-2 bg-[#F6F6F8] dark:bg-[#121018] text-[11px] font-medium text-[#7A8190] dark:text-slate-400 hover:text-[#E2136E] dark:hover:text-[#FF4D94] transition-colors"
-            >
-              <KeyRound className="w-3.5 h-3.5 text-[#E2136E] dark:text-[#FF4D94] shrink-0" />
-              <span>
-                {isEn
-                  ? 'Add an AI key in Settings to improve detection'
-                  : 'সেটিংসে AI কী যোগ করলে ডিটেকশন আরও ভালো হবে'}
-              </span>
-            </button>
-          )}
-
           <div className="space-y-2">
             {items.map((it) => {
               const isAiChecking = pendingAiKeys.has(it.key);
+              const rowAiErr =
+                aiSkippedReason === 'error' ? rowAiErrors[it.key] : undefined;
               const hasMissingAmt = !Number.isFinite(it.amount) || it.amount <= 0;
               const rowErr = rowErrors[it.key];
               const parentDef = getParentCategoryDef(
@@ -491,14 +638,34 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
                     </button>
                   </div>
 
-                  {/* Status badges: AI spinner, spelling corrected, new sub-category, missing amount */}
-                  {(isAiChecking || it.corrected || it.isNew || hasMissingAmt || rowErr) && (
+                  {/* Status badges: AI spinner, AI error + retry, spelling corrected, new sub-category, missing amount */}
+                  {(isAiChecking || rowAiErr || it.corrected || it.isNew || hasMissingAmt || rowErr) && (
                     <div className="flex flex-wrap items-center gap-1.5 px-0.5">
                       {isAiChecking && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#E2136E] dark:text-[#FF4D94]">
                           <Loader2 className="w-3 h-3 animate-spin" />
                           {isEn ? 'Checking with AI…' : 'AI যাচাই করছে...'}
                         </span>
+                      )}
+                      {!isAiChecking && rowAiErr && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                            <AlertCircle className="w-3 h-3 shrink-0" />
+                            <span>
+                              {isEn
+                                ? `AI check failed: ${rowAiErr}`
+                                : `AI যাচাই ব্যর্থ: ${rowAiErr}`}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleRetryRow(it.key)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#E2136E]/10 text-[#E2136E] dark:text-[#FF7AB0] hover:bg-[#E2136E]/20 transition-colors"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>{isEn ? 'Retry' : 'আবার চেষ্টা'}</span>
+                          </button>
+                        </div>
                       )}
                       {it.corrected && it.originalText && (
                         <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
@@ -658,12 +825,6 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
         </div>
       )}
 
-      <AiKeySheet
-        open={showKeySheet}
-        isEn={isEn}
-        onClose={() => setShowKeySheet(false)}
-        onNotify={onNotify}
-      />
     </div>
   );
 };

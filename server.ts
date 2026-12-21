@@ -658,6 +658,8 @@ Return JSON with format:
       prompt?: unknown;
       schema?: unknown;
       model?: unknown;
+      timeoutMs?: unknown;
+      maxOutputTokens?: unknown;
     };
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
     if (!prompt) {
@@ -668,6 +670,15 @@ Return JSON with format:
       res.status(400).json({ error: 'Prompt is too long' });
       return;
     }
+
+    const requestTimeoutMs =
+      typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs)
+        ? Math.min(30_000, Math.max(5_000, Math.round(body.timeoutMs)))
+        : 30_000;
+    const requestMaxTokens =
+      typeof body.maxOutputTokens === 'number' && Number.isFinite(body.maxOutputTokens)
+        ? Math.min(1200, Math.max(128, Math.round(body.maxOutputTokens)))
+        : 600;
 
     const requestedRaw =
       typeof body.model === 'string' ? body.model.trim().replace(/^models\//i, '') : '';
@@ -774,7 +785,7 @@ Return JSON with format:
           ? { type: 'text', mime_type: 'application/json', schema: normalizedSchema }
           : { type: 'text', mime_type: 'application/json' };
 
-      const wantsMinimalThinking = /^gemini-(?:3\.5|3|4|helium)/i.test(model);
+      const wantsMinimalThinking = /^gemini-(?:3\.5-flash-lite|helium)\b/i.test(model);
       const params: Parameters<typeof ai.interactions.create>[0] = {
         model,
         input: prompt,
@@ -783,7 +794,7 @@ Return JSON with format:
         ...(useGenerationConfig
           ? {
               generation_config: {
-                max_output_tokens: 400,
+                max_output_tokens: requestMaxTokens,
                 ...(wantsMinimalThinking ? { thinking_level: 'minimal' } : {}),
               },
             }
@@ -794,7 +805,10 @@ Return JSON with format:
       try {
         const callPromise = ai.interactions.create(params);
         const timeoutPromise = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('Request timed out (30s)')), 30_000);
+          timer = setTimeout(
+            () => reject(new Error(`Request timed out (${Math.round(requestTimeoutMs / 1000)}s)`)),
+            requestTimeoutMs
+          );
         });
         const interaction = await Promise.race([callPromise, timeoutPromise]);
         if (!interaction || !('output_text' in interaction)) {

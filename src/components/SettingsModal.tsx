@@ -17,7 +17,6 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
-  KeyRound,
   Languages,
   Loader2,
   Lock,
@@ -49,12 +48,9 @@ import {
   AiConnectionPath,
   DEFAULT_GEMINI_MODEL,
   getGeminiModel,
-  isServerAiRouteAllowed,
   setGeminiModel,
   testAiConnection,
 } from '../utils/aiClient';
-import { useAiKeyStatus } from '../hooks/useAiKey';
-import { AiKeySheet } from './AiKeySheet';
 import {
   CashAccountId,
   CategoryGroupId,
@@ -320,10 +316,7 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
   } | null>(null);
   const [showCopyBackupFallback, setShowCopyBackupFallback] = useState(false);
 
-  // Smart Add AI settings & connection test state (key stored only on device, excluded from backups)
-  // The full key is never held in this component: only its masked form (last 4 characters).
-  const { hasKey: aiHasUserKey, masked: aiKeyMasked } = useAiKeyStatus();
-  const [showAiKeySheet, setShowAiKeySheet] = useState(false);
+  // Smart Add AI model settings & server connection test state
   const [aiModelDraft, setAiModelDraft] = useState<string>(() => getGeminiModel());
   const [aiTesting, setAiTesting] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{
@@ -2573,63 +2566,22 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
             )}
           </div>
 
-          {/* AI key / AI কী — Smart Add AI settings & connection test */}
+          {/* Smart Add AI — model settings & server connection test */}
           <div className="p-3.5 rounded-[18px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <KeyRound
-                  className={`w-5 h-5 shrink-0 ${
-                    aiHasUserKey
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-[#E2136E] dark:text-[#FF4D94]'
-                  }`}
-                />
+                <Sparkles className="w-5 h-5 shrink-0 text-[#E2136E] dark:text-[#FF4D94]" />
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5]">
-                    {isEn ? 'AI key' : 'AI কী'}
+                    {isEn ? 'Smart Add AI' : 'স্মার্ট এন্ট্রি AI'}
                   </p>
                   <p className="text-xs text-[#7A8190] dark:text-slate-400">
                     {isEn
-                      ? 'Your own Gemini key connects this phone directly to Google Gemini. Stored only on this device, excluded from backups.'
-                      : 'আপনার নিজের Gemini কী দিলে এই ফোন সরাসরি Google Gemini-তে সংযোগ করে। শুধু এই ডিভাইসে থাকে, ব্যাকআপে যায় না।'}
+                      ? 'Choose the Gemini model used by the server for Smart Entry.'
+                      : 'স্মার্ট এন্ট্রির জন্য সার্ভারে ব্যবহৃত Gemini মডেল বেছে নিন।'}
                   </p>
                 </div>
               </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <div className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] flex items-center">
-                <span
-                  className={`text-xs font-mono truncate ${
-                    aiHasUserKey
-                      ? 'text-[#1F2430] dark:text-[#F1EEF5]'
-                      : 'text-slate-400 dark:text-slate-500'
-                  }`}
-                >
-                  {aiHasUserKey
-                    ? aiKeyMasked
-                    : isEn
-                      ? isServerAiRouteAllowed()
-                        ? 'No key (using dev server)'
-                        : 'No key saved'
-                      : isServerAiRouteAllowed()
-                        ? 'কী নেই (ডেভ সার্ভার)'
-                        : 'কোনো কী সেভ নেই'}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAiKeySheet(true)}
-                className="min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-[#E2136E] to-[#FF4D94] text-xs font-bold text-white whitespace-nowrap"
-              >
-                {aiHasUserKey
-                  ? isEn
-                    ? 'Change'
-                    : 'বদলান'
-                  : isEn
-                    ? 'Add key'
-                    : 'কী দিন'}
-              </button>
             </div>
 
             <div className="space-y-1">
@@ -2710,13 +2662,6 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
               </div>
             )}
           </div>
-
-          <AiKeySheet
-            open={showAiKeySheet}
-            isEn={isEn}
-            onClose={() => setShowAiKeySheet(false)}
-            onNotify={onNotify}
-          />
 
           {/* Report Link Configuration (রিপোর্ট লিংক) */}
           <form

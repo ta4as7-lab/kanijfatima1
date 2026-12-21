@@ -11,19 +11,11 @@ import {
   resolveTwoLevelCategory,
 } from './categories';
 import { getTodayISO, toEnglishDigits } from './bengali';
-import { callAiJson, getAiKey, hasAnyAiKey, setAiKey } from './aiClient';
+import { callAiJson, hasAnyAiKey } from './aiClient';
 import {
   CATEGORY_CLASSIFICATION_RULE,
   lookupBazarAndKeywordCategory,
 } from './smartEntryParser';
-
-export function getGeminiKey(): string {
-  return getAiKey('gemini');
-}
-
-export function setGeminiKey(key: string): void {
-  setAiKey('gemini', key);
-}
 
 export interface SmartAddItem {
   key: string;
@@ -579,14 +571,9 @@ const SMART_ADD_SCHEMA = {
 };
 
 function sanitizeErrorMessage(msg: string): string {
-  let out = String(msg || '')
+  return String(msg || '')
     .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]')
     .replace(/gsk_[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
-  const geminiKey = getAiKey('gemini');
-  const groqKey = getAiKey('groq');
-  if (geminiKey) out = out.split(geminiKey).join('[REDACTED]');
-  if (groqKey) out = out.split(groqKey).join('[REDACTED]');
-  return out;
 }
 
 export async function parseWithGemini(

@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Check, KeyRound, Loader2, Send, Sparkles, X } from 'lucide-react';
+import { Check, Loader2, Send, Sparkles, X } from 'lucide-react';
 import {
   BazarItemMeta,
   BazarListItem,
@@ -27,8 +27,6 @@ import { ResolvedBazarCatalog } from '../utils/bazarCatalog';
 import { toBazarPayload } from '../utils/bazarSmartAdd';
 import { learnMapping } from '../utils/smartAdd';
 import { getLastAiModel, hasAnyAiKey } from '../utils/aiClient';
-import { useAiKeyStatus } from '../hooks/useAiKey';
-import { AiKeySheet } from './AiKeySheet';
 import { normalizeSmartText } from '../utils/smartEntry';
 import {
   UniversalIntent,
@@ -183,8 +181,6 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
   // Short, non-error hint shown with the offline result when AI could not run (no key / request failed)
   const [aiHint, setAiHint] = useState(false);
   const [aiFailReason, setAiFailReason] = useState('');
-  const [showKeySheet, setShowKeySheet] = useState(false);
-  const { hasKey: hasAiKey } = useAiKeyStatus();
   const [aiImproving, setAiImproving] = useState(false);
   const parseSeqRef = useRef(0);
   const editedIndicesRef = useRef<Set<number>>(new Set());
@@ -247,27 +243,17 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
     initialKeysRef.current = local.map((it) => it.key);
     const aiAvailable = hasAnyAiKey();
     const shouldRunAi = aiAvailable && needsUniversalAi(local);
-    // No key (and no allowed server route): keep the offline result and just suggest adding a key
-    const missingKeyHint = !aiAvailable && needsUniversalAi(local);
 
     if (local.length > 0) {
       setItems(local);
       setLoading(false);
-      if (missingKeyHint) setAiHint(true);
     } else if (!shouldRunAi) {
       setLoading(false);
       setAiImproving(false);
       onNotify(
-        (isEn
+        isEn
           ? 'Nothing detected. Example: coffee 10, tomato 2 kg 120'
-          : 'কিছু শনাক্ত হয়নি। উদাহরণ: চা ১০, টমেটো ২ কেজি ১২০') +
-          (missingKeyHint
-            ? ` — ${
-                isEn
-                  ? 'Add an AI key in Settings to improve detection'
-                  : 'সেটিংসে AI কী যোগ করলে শনাক্তকরণ আরও ভালো হবে'
-              }`
-            : '')
+          : 'কিছু শনাক্ত হয়নি। উদাহরণ: চা ১০, টমেটো ২ কেজি ১২০'
       );
       return;
     } else {
@@ -630,19 +616,6 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
         />
         <button
           type="button"
-          onClick={() => setShowKeySheet(true)}
-          aria-label={isEn ? 'AI key' : 'AI কী'}
-          title={isEn ? 'AI key' : 'AI কী'}
-          className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl shrink-0 ${
-            hasAiKey
-              ? 'text-emerald-600 dark:text-emerald-400'
-              : 'text-slate-400 dark:text-slate-500'
-          }`}
-        >
-          <KeyRound size={17} />
-        </button>
-        <button
-          type="button"
           onClick={() => void handleParse()}
           disabled={!text.trim() || loading}
           aria-label="Send"
@@ -685,30 +658,18 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
             </button>
           </div>
 
-          {aiHint && (
-            <button
-              type="button"
-              onClick={() => setShowKeySheet(true)}
-              className="w-full flex items-start gap-1.5 text-left text-[11px] font-medium text-slate-500 dark:text-slate-400"
-            >
-              <KeyRound size={12} className="shrink-0 mt-0.5 text-[#E2136E] dark:text-[#FF4D94]" />
+          {aiHint && aiFailReason && (
+            <div className="w-full flex items-start gap-1.5 text-left text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <Sparkles size={12} className="shrink-0 mt-0.5 text-[#E2136E] dark:text-[#FF4D94]" />
               <span className="min-w-0">
-                {hasAiKey && aiFailReason ? (
-                  <>
-                    {isEn
-                      ? 'AI could not run, offline result shown. Check Settings → Test AI connection.'
-                      : 'AI চালানো যায়নি, অফলাইন ফলাফল দেখানো হচ্ছে। সেটিংসে "AI সংযোগ পরীক্ষা" দেখুন।'}
-                    <span className="block mt-0.5 text-[10px] font-normal font-mono break-words leading-snug opacity-80">
-                      {aiFailReason.slice(0, 160)}
-                    </span>
-                  </>
-                ) : isEn ? (
-                  'Add an AI key in Settings to improve detection'
-                ) : (
-                  'সেটিংসে AI কী যোগ করলে শনাক্তকরণ আরও ভালো হবে'
-                )}
+                {isEn
+                  ? 'AI could not run, offline result shown. Check Settings → Test AI connection.'
+                  : 'AI চালানো যায়নি, অফলাইন ফলাফল দেখানো হচ্ছে। সেটিংসে "AI সংযোগ পরীক্ষা" দেখুন।'}
+                <span className="block mt-0.5 text-[10px] font-normal font-mono break-words leading-snug opacity-80">
+                  {aiFailReason.slice(0, 160)}
+                </span>
               </span>
-            </button>
+            </div>
           )}
 
           {items.map((it) => {
@@ -1278,12 +1239,6 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
         </div>
       )}
 
-      <AiKeySheet
-        open={showKeySheet}
-        isEn={isEn}
-        onClose={() => setShowKeySheet(false)}
-        onNotify={onNotify}
-      />
     </div>
   );
 };

@@ -12,7 +12,7 @@ import {
   normalizeBazarSearchText,
   ResolvedBazarCatalog,
 } from './bazarCatalog';
-import { callAiJson, getAiKey, hasAnyAiKey } from './aiClient';
+import { callAiJson, hasAnyAiKey } from './aiClient';
 
 export interface BazarSmartItem {
   raw?: string;
@@ -51,14 +51,9 @@ const VALID_UNITS = new Set<BazarUnit>([
 ]);
 
 function sanitizeErrorMessage(msg: string): string {
-  let out = String(msg || '')
+  return String(msg || '')
     .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]')
     .replace(/gsk_[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
-  const geminiKey = getAiKey('gemini');
-  const groqKey = getAiKey('groq');
-  if (geminiKey) out = out.split(geminiKey).join('[REDACTED]');
-  if (groqKey) out = out.split(groqKey).join('[REDACTED]');
-  return out;
 }
 
 function isBengali(s: string): boolean {

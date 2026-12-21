@@ -1,6 +1,10 @@
 import { CategoryOverride, CustomCategory, CustomParentCategory } from '../types';
 import { getTodayISO, toEnglishDigits } from './bengali';
-import { callAiJson, hasAnyAiKey } from './aiClient';
+import {
+  callAiJson,
+  classifyAiError,
+  isServerAiRouteAllowed,
+} from './aiClient';
 import {
   BUILTIN_SUBCATEGORIES,
   PARENT_CATEGORIES,
@@ -43,6 +47,7 @@ export interface SmartEngineResult {
   items: SmartItem[];
   usedAi: boolean;
   aiSkippedReason?: 'no-key' | 'error' | 'offline';
+  aiError?: string;
 }
 
 const QTY_UNIT_WORDS = new Set([
@@ -693,6 +698,8 @@ export function parseSmartItemsOffline(text: string, ctx: SmartEngineContext): S
   return items;
 }
 
+const SMART_ENTRY_TIMEOUT_MS = 12_000;
+
 const SMART_ENGINE_AI_SCHEMA = {
   type: 'OBJECT',
   properties: {
@@ -701,7 +708,6 @@ const SMART_ENGINE_AI_SCHEMA = {
       items: {
         type: 'OBJECT',
         properties: {
-          key: { type: 'STRING' },
           note: { type: 'STRING' },
           parentId: { type: 'STRING' },
           subId: { type: 'STRING' },
@@ -712,7 +718,6 @@ const SMART_ENGINE_AI_SCHEMA = {
           confidence: { type: 'NUMBER' },
         },
         required: [
-          'key',
           'note',
           'parentId',
           'subId',
@@ -729,7 +734,6 @@ const SMART_ENGINE_AI_SCHEMA = {
 };
 
 interface AiCategoryResult {
-  key?: unknown;
   note?: unknown;
   parentId?: unknown;
   subId?: unknown;
@@ -741,7 +745,7 @@ interface AiCategoryResult {
 }
 
 /**
- * Step C: Sends ONLY unknown items together in a single AI request via callAiJson.
+ * Step C: Sends ONLY unknown items together in a single fast server AI request (12s timeout, no retry).
  * Never alters amount, date, or account, and validates every returned parentId/subId.
  */
 export async function resolveUnknownItemsWithAi(
@@ -762,7 +766,7 @@ export async function resolveUnknownItemsWithAi(
     return { items: offlineItems, usedAi: false, aiSkippedReason: 'offline' };
   }
 
-  if (!hasAnyAiKey()) {
+  if (!isServerAiRouteAllowed()) {
     return { items: offlineItems, usedAi: false, aiSkippedReason: 'no-key' };
   }
 
@@ -805,46 +809,73 @@ export async function resolveUnknownItemsWithAi(
     }
   }
 
-  // Send ONLY the unknown items' keys and raw text (no amounts, dates, accounts, or history).
-  const payloadItems = unknownItems.map((it) => ({
-    key: it.key,
-    text: (it.originalText || it.note || '').trim(),
-  }));
+  // Send ONLY the unknown items' raw text in order (no amounts, dates, accounts, or history).
+  const payloadItems = unknownItems.map((it) => (it.originalText || it.note || '').trim());
 
   const prompt = [
-    'Classify these unknown Bangladesh personal expense items into JSON {results}.',
-    'Rules:',
-    '1) Fix spelling/typos (keep Bengali script if input is Bengali; otherwise clean short English/Banglish).',
-    '2) Understand Bangladesh context: local foods, brands, services, bKash/mobile recharge, rickshaw/CNG fares, medicine, groceries, etc.',
-    '3) Choose the best EXISTING parentId and subId from the allowed lists below (set isNew=false, newNameBn="", newNameEn="", newEmoji="").',
-    '4) Only if NO existing sub-category fits well, propose a NEW sub-category under the best existing parentId with isNew=true, subId="", short newNameBn, short newNameEn, and one emoji in newEmoji.',
-    '5) Return a clean short note (corrected item name).',
-    '6) Return confidence from 0 to 1.',
-    '7) Never return or change amount, date, or account. Return one result per input key.',
-    `Parents (id=en/bn): ${allParents.map((p) => `${p.id}=${p.nameEn}/${p.nameBn}`).join(', ')}`,
-    `Subs (parentId/subId=en/bn): ${subLines.join(', ')}`,
+    'Classify Bangladesh personal expense items into JSON {"results":[...]} in the SAME order.',
+    'Each item object has ONLY: note, parentId, subId, isNew, newNameBn, newNameEn, newEmoji, confidence.',
+    'Rules: fix typos (keep Bengali script if Bengali); pick best existing parentId & subId (isNew=false, new*="") or only if none fits set isNew=true, subId="", short newNameBn/newNameEn, one emoji. confidence 0..1.',
+    `Parents: ${allParents.map((p) => `${p.id}=${p.nameEn}/${p.nameBn}`).join(', ')}`,
+    `Subs: ${subLines.join(', ')}`,
     `Items: ${JSON.stringify(payloadItems)}`,
   ].join('\n');
 
+  const maxOutputTokens = Math.min(600, Math.max(256, unknownItems.length * 140));
+
+  const formatSmartAiError = (err: unknown): string => {
+    const classified = classifyAiError(err);
+    if (/VITE_API_BASE|Server returned HTML|Server endpoint not configured/i.test(classified)) {
+      return 'AI service is unavailable in this app';
+    }
+    return classified;
+  };
+
   try {
-    const { text: aiText } = await callAiJson(prompt, SMART_ENGINE_AI_SCHEMA);
-    const cleaned = aiText
+    const res = await callAiJson(prompt, SMART_ENGINE_AI_SCHEMA, {
+      timeoutMs: SMART_ENTRY_TIMEOUT_MS,
+      maxRetries: 0,
+      maxOutputTokens,
+    });
+
+    const cleaned = String(res.text || '')
       .trim()
       .replace(/^```(?:json)?\s*/i, '')
       .replace(/\s*```$/i, '')
       .trim();
-    const parsed = (cleaned ? JSON.parse(cleaned) : {}) as { results?: AiCategoryResult[] };
-    const results = Array.isArray(parsed.results) ? parsed.results : [];
+
+    let parsed: { results?: AiCategoryResult[] };
+    try {
+      if (!cleaned) {
+        throw new Error('Empty AI reply');
+      }
+      parsed = JSON.parse(cleaned) as { results?: AiCategoryResult[] };
+    } catch {
+      return {
+        items: offlineItems,
+        usedAi: false,
+        aiSkippedReason: 'error',
+        aiError: 'AI reply was not understood',
+      };
+    }
+
+    const results = Array.isArray(parsed?.results) ? parsed.results : [];
     if (results.length === 0) {
-      return { items: offlineItems, usedAi: false, aiSkippedReason: 'error' };
+      return {
+        items: offlineItems,
+        usedAi: false,
+        aiSkippedReason: 'error',
+        aiError: 'AI reply was not understood',
+      };
     }
 
     const byKey = new Map<string, AiCategoryResult>();
-    for (const r of results) {
-      if (typeof r?.key === 'string' && r.key.trim()) {
-        byKey.set(r.key.trim(), r);
+    unknownItems.forEach((u, idx) => {
+      const r = results[idx];
+      if (r && typeof r === 'object') {
+        byKey.set(u.key, r);
       }
-    }
+    });
 
     const unknownKeys = new Set(unknownItems.map((u) => u.key));
     let usedAnyAi = false;
@@ -869,9 +900,10 @@ export async function resolveUnknownItemsWithAi(
         if (!validPairs.has(`${rawParent}::${rawSub}`)) return item;
       }
 
-      const rawConf = typeof ai.confidence === 'number' && Number.isFinite(ai.confidence)
-        ? ai.confidence
-        : 0.75;
+      const rawConf =
+        typeof ai.confidence === 'number' && Number.isFinite(ai.confidence)
+          ? ai.confidence
+          : 0.75;
       const confidence = Math.max(0, Math.min(1, rawConf));
 
       const rawAiNote = typeof ai.note === 'string' ? ai.note.trim() : '';
@@ -898,9 +930,23 @@ export async function resolveUnknownItemsWithAi(
       };
     });
 
-    return { items: updated, usedAi: usedAnyAi };
-  } catch {
-    return { items: offlineItems, usedAi: false, aiSkippedReason: 'error' };
+    if (!usedAnyAi) {
+      return {
+        items: offlineItems,
+        usedAi: false,
+        aiSkippedReason: 'error',
+        aiError: 'AI reply was not understood',
+      };
+    }
+
+    return { items: updated, usedAi: true };
+  } catch (err: unknown) {
+    return {
+      items: offlineItems,
+      usedAi: false,
+      aiSkippedReason: 'error',
+      aiError: formatSmartAiError(err),
+    };
   }
 }
 
