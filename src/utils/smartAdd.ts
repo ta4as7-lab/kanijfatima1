@@ -53,7 +53,7 @@ const LEARN_STORAGE = 'hisab_smart_add_learned';
 
 type Learned = Record<string, { parentId: string; subId: string }>;
 
-function readLearned(): Learned {
+export function readLearned(): Learned {
   try {
     return JSON.parse(localStorage.getItem(LEARN_STORAGE) || '{}') as Learned;
   } catch {

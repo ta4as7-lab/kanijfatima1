@@ -60,7 +60,7 @@ export function levenshtein(a: string, b: string): number {
 }
 
 // Common typo/phonetic fixes for short English & Banglish notes
-const NOTE_TYPO_MAP: Record<string, string> = {
+export const NOTE_TYPO_MAP: Record<string, string> = {
   cofi: 'Coffee',
   cofee: 'Coffee',
   coffe: 'Coffee',
