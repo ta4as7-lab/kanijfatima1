@@ -17,6 +17,7 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
+  KeyRound,
   Languages,
   Loader2,
   Lock,
@@ -45,8 +46,12 @@ import { REPORT_PAGE_URL, normalizeReportPageUrl } from '../config/reportViewer'
 import { openReportLinkExternally } from '../utils/reportLinkOpener';
 import { isNativeCapacitor } from '../utils/notifications';
 import {
+  AiConnectionPath,
   DEFAULT_GEMINI_MODEL,
+  getAiKey,
   getGeminiModel,
+  hasSavedAiKey,
+  setAiKey,
   setGeminiModel,
   testAiConnection,
 } from '../utils/aiClient';
@@ -315,27 +320,38 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
   } | null>(null);
   const [showCopyBackupFallback, setShowCopyBackupFallback] = useState(false);
 
-  // Smart Add AI model & connection test state (runs server-side via /api/ai/json)
+  // Smart Add AI settings & connection test state (key stored only on device, excluded from backups)
+  const [aiKeyDraft, setAiKeyDraft] = useState<string>(() => getAiKey('gemini'));
+  const [aiHasUserKey, setAiHasUserKey] = useState<boolean>(() => hasSavedAiKey());
   const [aiModelDraft, setAiModelDraft] = useState<string>(() => getGeminiModel());
   const [aiTesting, setAiTesting] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{
     ok: boolean;
+    path: AiConnectionPath;
+    model: string;
+    elapsedMs: number;
     message: string;
   } | null>(null);
 
-  const handleSaveAiModel = () => {
+  const handleSaveAiSettings = () => {
+    setAiKey('gemini', aiKeyDraft);
     setGeminiModel(aiModelDraft);
+    setAiHasUserKey(hasSavedAiKey());
     setAiModelDraft(getGeminiModel());
     setAiTestResult(null);
     onNotify?.(
       isEn
-        ? 'AI model preference saved'
-        : 'AI মডেল সেটিং সেভ হয়েছে'
+        ? 'AI settings saved on this device'
+        : 'AI সেটিংস এই ডিভাইসে সেভ হয়েছে'
     );
   };
 
   const handleTestAiConnection = async () => {
     if (aiTesting) return;
+    if (aiKeyDraft.trim() !== getAiKey('gemini')) {
+      setAiKey('gemini', aiKeyDraft);
+      setAiHasUserKey(hasSavedAiKey());
+    }
     const cleanModel = aiModelDraft.trim().replace(/^models\//i, '') || DEFAULT_GEMINI_MODEL;
     if (cleanModel !== getGeminiModel()) {
       setGeminiModel(cleanModel);
@@ -345,7 +361,13 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
     try {
       const res = await testAiConnection();
       setAiModelDraft(getGeminiModel());
-      setAiTestResult({ ok: res.ok, message: res.message });
+      setAiTestResult({
+        ok: res.ok,
+        path: res.path,
+        model: res.model,
+        elapsedMs: res.elapsedMs,
+        message: res.message,
+      });
     } finally {
       setAiTesting(false);
     }
@@ -2554,25 +2576,66 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
             )}
           </div>
 
-          {/* Smart Add AI Model & Connection Test */}
+          {/* Smart Add AI Settings & Connection Test */}
           <div className="p-3.5 rounded-[18px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <Sparkles className="w-5 h-5 shrink-0 text-[#E2136E] dark:text-[#FF4D94]" />
+                <KeyRound
+                  className={`w-5 h-5 shrink-0 ${
+                    aiHasUserKey
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-[#E2136E] dark:text-[#FF4D94]'
+                  }`}
+                />
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5]">
                     {isEn ? 'Smart Add AI' : 'স্মার্ট অ্যাড AI'}
                   </p>
                   <p className="text-xs text-[#7A8190] dark:text-slate-400">
                     {isEn
-                      ? 'Powered automatically through the server with instant offline fallback.'
-                      : 'স্বয়ংক্রিয়ভাবে সার্ভারের মাধ্যমে কাজ করে, সাথে দ্রুত অফলাইন ব্যাকআপ থাকে।'}
+                      ? 'Android / custom key connects directly to Google Gemini. Stored only on this device, excluded from backups.'
+                      : 'অ্যান্ড্রয়েড অ্যাপে বা নিজস্ব কী দিলে সরাসরি Google Gemini-তে সংযোগ হয়। শুধু এই ডিভাইসে থাকে, ব্যাকআপে যায় না।'}
                   </p>
                 </div>
               </div>
+              <span
+                className={`text-[11px] font-bold shrink-0 ${
+                  aiHasUserKey
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : isNativeCapacitor()
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {aiHasUserKey
+                  ? isEn
+                    ? 'Direct key'
+                    : 'নিজস্ব কী'
+                  : isNativeCapacitor()
+                    ? isEn
+                      ? 'Key needed'
+                      : 'কী দিন'
+                    : isEn
+                      ? 'Server'
+                      : 'সার্ভার'}
+              </span>
             </div>
 
             <div className="space-y-2">
+              <div className="space-y-1">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  {isEn ? 'Gemini API key (device only)' : 'Gemini API কী (শুধু এই ডিভাইসে)'}
+                </label>
+                <input
+                  type="password"
+                  value={aiKeyDraft}
+                  onChange={(e) => setAiKeyDraft(e.target.value)}
+                  placeholder={isEn ? 'Paste Gemini API key…' : 'Gemini API কী লিখুন…'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs font-mono text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
+                />
+              </div>
               <div className="space-y-1">
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
                   {isEn ? 'AI model' : 'AI মডেল'}
@@ -2592,7 +2655,7 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
             <div className="flex flex-wrap gap-2 pt-0.5">
               <button
                 type="button"
-                onClick={handleSaveAiModel}
+                onClick={handleSaveAiSettings}
                 className="min-h-[40px] px-4 rounded-xl bg-gradient-to-r from-[#E2136E] to-[#FF4D94] text-xs font-bold text-white whitespace-nowrap"
               >
                 {isEn ? 'Save' : 'সংরক্ষণ'}
@@ -2634,8 +2697,8 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
                       ? `Success: ${aiTestResult.message}`
                       : `সফল: ${aiTestResult.message}`
                     : isEn
-                      ? 'Connection failed'
-                      : 'সংযোগ ব্যর্থ হয়েছে'}
+                      ? `Connection failed (${aiTestResult.path} · ${aiTestResult.model} · ${Math.round(aiTestResult.elapsedMs)}ms)`
+                      : `সংযোগ ব্যর্থ (${aiTestResult.path} · ${aiTestResult.model} · ${Math.round(aiTestResult.elapsedMs)}ms)`}
                 </p>
                 {!aiTestResult.ok &&
                   aiTestResult.message

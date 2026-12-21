@@ -662,7 +662,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
                   ? 'AI unavailable, used offline detection.'
                   : 'AI পাওয়া যায়নি, অফলাইন ডিটেকশন ব্যবহার হয়েছে।'}
               </p>
-              {(aiErrorMessage || 'Server endpoint not reachable')
+              {(aiErrorMessage || 'Server route not available in this app')
                 .split(' | ')
                 .slice(0, 3)
                 .map((line, i) => (

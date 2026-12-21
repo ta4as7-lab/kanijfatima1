@@ -1,20 +1,54 @@
 export type AiProvider = 'gemini' | 'groq';
+export type AiConnectionPath = 'direct' | 'server';
 
-// Client-side API keys are no longer stored or used; Gemini runs on the server via /api/ai/json.
-export function getAiKey(_provider: AiProvider): string {
-  return '';
+const KEY_STORAGE: Record<AiProvider, string> = {
+  gemini: 'hisab_smart_add_gemini_key',
+  groq: 'hisab_smart_add_groq_key',
+};
+
+export function isCapacitorNative(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as unknown as {
+    Capacitor?: { isNativePlatform?: () => boolean };
+  }).Capacitor;
+  return Boolean(cap?.isNativePlatform?.());
 }
 
-export function setAiKey(_provider: AiProvider, _key: string): void {
-  /* no-op: Gemini API key is configured server-side via process.env.GEMINI_API_KEY */
+export function getAiKey(provider: AiProvider): string {
+  try {
+    return localStorage.getItem(KEY_STORAGE[provider]) || '';
+  } catch {
+    return '';
+  }
 }
 
+export function setAiKey(provider: AiProvider, key: string): void {
+  try {
+    if (key.trim()) localStorage.setItem(KEY_STORAGE[provider], key.trim());
+    else localStorage.removeItem(KEY_STORAGE[provider]);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** True when the user has saved their own Gemini key on this device. */
+export function hasSavedAiKey(): boolean {
+  return Boolean(getAiKey('gemini').trim());
+}
+
+/**
+ * True when AI can run:
+ * - inside Capacitor, ONLY when the user has saved their own key in Settings
+ * - on the web/dev preview, either via the user's key (direct) or via the server route
+ */
 export function hasAnyAiKey(): boolean {
+  if (hasSavedAiKey()) return true;
+  if (isCapacitorNative()) return false;
   return true;
 }
 
 const MODEL_STORAGE = 'hisab_smart_add_gemini_model';
-export const DEFAULT_GEMINI_MODEL = 'gemini-3.5';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash';
 
 export function getGeminiModel(): string {
   try {
@@ -45,7 +79,9 @@ export function setGeminiModel(model: string): void {
 
 export const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
 const SERVER_AI_URL = `${API_BASE}/api/ai/json`;
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const TIMEOUT_MS = 30000;
+const MAX_OUTPUT_TOKENS = 400;
 const MAX_RETRIES = 1;
 
 function short(s: string, n = 120): string {
@@ -65,9 +101,25 @@ function formatDuration(ms: number): string {
 }
 
 function redactKeys(msg: string): string {
-  return String(msg || '')
+  let out = String(msg || '')
     .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]')
     .replace(/gsk_[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
+  const geminiKey = getAiKey('gemini').trim();
+  const groqKey = getAiKey('groq').trim();
+  if (geminiKey) out = out.split(geminiKey).join('[REDACTED]');
+  if (groqKey) out = out.split(groqKey).join('[REDACTED]');
+  return out;
+}
+
+function isOwnApiRoute(url: string): boolean {
+  const u = url.trim();
+  if (u.startsWith('/api/') || u === '/api') return true;
+  try {
+    const parsed = new URL(u, typeof window !== 'undefined' ? window.location.origin : 'https://invalid.local');
+    return parsed.pathname.startsWith('/api/');
+  } catch {
+    return false;
+  }
 }
 
 function formatHttpError(url: string, status: number, rawMessage: string, elapsedMs: number): string {
@@ -82,10 +134,10 @@ function formatHttpError(url: string, status: number, rawMessage: string, elapse
     return `Quota or rate limit (429) · ${host} · ${took} · HTTP ${status}${suffix}`;
   }
   if (status === 404) {
-    if (/model|no longer available|not found.*models\//i.test(detail)) {
-      return `Model not found (404) · ${host} · ${took} · HTTP ${status}${suffix}`;
+    if (isOwnApiRoute(url) && !/model|no longer available|not found.*models\//i.test(detail)) {
+      return `Server route not available in this app · ${host} · ${took} · HTTP ${status}${suffix}`;
     }
-    return `Server endpoint not reachable · ${host} · ${took} · HTTP ${status}${suffix}`;
+    return `Model not found (404) · ${host} · ${took} · HTTP ${status}${suffix}`;
   }
   if (status === 400 && /api[\s_-]?key|invalid[\s_-]?key|unauthorized/i.test(detail)) {
     return `API key rejected (401/403) · ${host} · ${took} · HTTP ${status}${suffix}`;
@@ -93,21 +145,29 @@ function formatHttpError(url: string, status: number, rawMessage: string, elapse
   if (status === 503 && /not configured/i.test(detail)) {
     return `Server AI key not configured · ${host} · ${took} · HTTP ${status}${suffix}`;
   }
-  if (status >= 500) {
-    return `Server endpoint not reachable · ${host} · ${took} · HTTP ${status}${suffix}`;
+  if (isOwnApiRoute(url) && status >= 500) {
+    return `Server route not available in this app · ${host} · ${took} · HTTP ${status}${suffix}`;
   }
   return `${host} · ${took} · HTTP ${status}${suffix}`;
 }
 
 export function classifyAiError(err: unknown): string {
   const msg = short(redactKeys(err instanceof Error ? err.message : String(err || '')), 420);
-  if (!msg) return 'Server endpoint not reachable';
+  if (!msg) return 'No internet / request blocked';
+  if (/no (?:ai|api|gemini) key/i.test(msg)) return 'No API key set';
   return msg;
+}
+
+function attachAiMeta(err: unknown, path: AiConnectionPath, model: string): Error {
+  const base = err instanceof Error ? err : new Error(String(err || 'AI request failed'));
+  return Object.assign(base, { aiPath: path, aiModel: model });
 }
 
 async function postJsonOnce(
   url: string,
-  body: unknown
+  headers: Record<string, string>,
+  body: unknown,
+  expectServerPayload: boolean
 ): Promise<{ status: number; json: any; elapsedMs: number }> {
   const startedAt = Date.now();
   const host = getHost(url);
@@ -122,7 +182,7 @@ async function postJsonOnce(
   try {
     res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify(body),
       signal: ctrl.signal,
     });
@@ -137,8 +197,14 @@ async function postJsonOnce(
         { kind: 'timeout', retryable: true }
       );
     }
+    if (isOwnApiRoute(url)) {
+      throw Object.assign(
+        new Error(`Server route not available in this app · ${host} · ${took}${rawDetail ? `: ${rawDetail}` : ''}`),
+        { kind: 'server_unavailable', retryable: false }
+      );
+    }
     throw Object.assign(
-      new Error(`Server endpoint not reachable · ${host} · ${took}${rawDetail ? `: ${rawDetail}` : ''}`),
+      new Error(`No internet / request blocked · ${host} · ${took}${rawDetail ? `: ${rawDetail}` : ''}`),
       { kind: 'network', retryable: true }
     );
   } finally {
@@ -147,17 +213,28 @@ async function postJsonOnce(
 
   const elapsedMs = Date.now() - startedAt;
   const took = formatDuration(elapsedMs);
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const looksLikeHtml = contentType.includes('text/html') || /^\s*<!doctype|^\s*<html/i.test(text);
+
   let json: any = null;
   try {
     json = JSON.parse(text);
   } catch {
     /* not json */
   }
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  const looksLikeHtml = contentType.includes('text/html') || /^\s*<!doctype|^\s*<html/i.test(text);
+
+  if (expectServerPayload && (json === null || looksLikeHtml)) {
+    throw Object.assign(
+      new Error(`Server route not available in this app · ${host} · ${took} · HTTP ${res.status}`),
+      { status: res.status, kind: 'server_unavailable', retryable: false }
+    );
+  }
+
   if (!res.ok) {
     const msg = looksLikeHtml
-      ? 'Server returned HTML, check VITE_API_BASE'
+      ? isOwnApiRoute(url)
+        ? 'Server route not available in this app'
+        : `HTTP ${res.status}`
       : (typeof json?.error === 'string' ? json.error : json?.error?.message) ||
         json?.message ||
         text ||
@@ -169,14 +246,14 @@ async function postJsonOnce(
       retryable,
     });
   }
-  if (json === null || typeof json?.text !== 'string') {
-    if (json === null || looksLikeHtml) {
-      throw new Error(
-        `Server returned HTML, check VITE_API_BASE · ${host} · ${took} · HTTP ${res.status}`
-      );
-    }
-    throw new Error(
-      `Server endpoint not reachable · ${host} · ${took} · HTTP ${res.status}`
+
+  if (json === null) {
+    throw new Error(`Unexpected non-JSON response · ${host} · ${took} · HTTP ${res.status}`);
+  }
+  if (expectServerPayload && typeof json?.text !== 'string') {
+    throw Object.assign(
+      new Error(`Server route not available in this app · ${host} · ${took} · HTTP ${res.status}`),
+      { status: res.status, kind: 'server_unavailable', retryable: false }
     );
   }
   return { status: res.status, json, elapsedMs };
@@ -184,12 +261,14 @@ async function postJsonOnce(
 
 async function postJson(
   url: string,
-  body: unknown
+  headers: Record<string, string>,
+  body: unknown,
+  expectServerPayload: boolean
 ): Promise<{ status: number; json: any; elapsedMs: number }> {
   let lastErr: unknown;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
-      return await postJsonOnce(url, body);
+      return await postJsonOnce(url, headers, body, expectServerPayload);
     } catch (err: unknown) {
       lastErr = err;
       const retryable = Boolean((err as { retryable?: boolean })?.retryable);
@@ -202,15 +281,231 @@ async function postJson(
   throw lastErr;
 }
 
+function hasUsableSchema(schema: object | undefined): boolean {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false;
+  const s = schema as Record<string, unknown>;
+  const t = typeof s.type === 'string' ? s.type.toUpperCase() : '';
+  if (!t) return false;
+  if (t === 'OBJECT') {
+    return Boolean(
+      s.properties &&
+        typeof s.properties === 'object' &&
+        Object.keys(s.properties as Record<string, unknown>).length > 0
+    );
+  }
+  return true;
+}
+
+function parseGeminiVersion(id: string): [number, number] {
+  const m = /gemini-(\d+)(?:\.(\d+))?/i.exec(id);
+  if (!m) return [0, 0];
+  return [Number(m[1]) || 0, Number(m[2]) || 0];
+}
+
+function pickNewestGeminiModel(
+  models: Array<{ name?: string; supportedGenerationMethods?: string[] }>
+): string | null {
+  const usable = models
+    .filter(
+      (m) =>
+        typeof m?.name === 'string' &&
+        Array.isArray(m.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes('generateContent')
+    )
+    .map((m) => String(m.name).replace(/^models\//i, '').trim())
+    .filter(
+      (id) =>
+        Boolean(id) &&
+        !/embedding|imagen|veo|tts|audio|live|aqa|robotics|computer-use|image-generation/i.test(id)
+    );
+
+  if (!usable.length) return null;
+  const flashPool = usable.filter((id) => /flash/i.test(id));
+  const pool = flashPool.length ? flashPool : usable;
+
+  const sorted = [...pool].sort((a, b) => {
+    const [aMaj, aMin] = parseGeminiVersion(a);
+    const [bMaj, bMin] = parseGeminiVersion(b);
+    if (aMaj !== bMaj) return bMaj - aMaj;
+    if (aMin !== bMin) return bMin - aMin;
+    const aUnstable = /-(exp|preview)/i.test(a) ? 1 : 0;
+    const bUnstable = /-(exp|preview)/i.test(b) ? 1 : 0;
+    if (aUnstable !== bUnstable) return aUnstable - bUnstable;
+    return a.length - b.length;
+  });
+
+  return sorted[0] || null;
+}
+
+async function discoverLatestGeminiModel(key: string, excludeId?: string): Promise<string | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15_000);
+  try {
+    const res = await fetch(`${GEMINI_API_BASE}`, {
+      method: 'GET',
+      headers: { 'x-goog-api-key': key },
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    const all = Array.isArray(data?.models) ? data.models : [];
+    const filtered = excludeId
+      ? all.filter((m) => String(m?.name || '').replace(/^models\//i, '').trim() !== excludeId)
+      : all;
+    return pickNewestGeminiModel(filtered);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callGeminiDirectOnce(
+  model: string,
+  prompt: string,
+  schema: object,
+  key: string,
+  includeThinking: boolean,
+  includeSchema: boolean
+): Promise<string> {
+  const generationConfig: Record<string, unknown> = {
+    responseMimeType: 'application/json',
+    maxOutputTokens: MAX_OUTPUT_TOKENS,
+  };
+  if (includeSchema && hasUsableSchema(schema)) {
+    generationConfig.responseSchema = schema;
+  }
+  if (includeThinking) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+
+  const { json } = await postJson(
+    `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`,
+    { 'x-goog-api-key': key },
+    {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig,
+    },
+    false
+  );
+
+  const text: string =
+    json?.candidates?.[0]?.content?.parts
+      ?.map((p: { text?: string }) => p?.text || '')
+      .join('') || '';
+  if (!text) {
+    throw new Error(`Empty response from Gemini (${model})`);
+  }
+  return text;
+}
+
+async function callGeminiDirectWithOptionalFields(
+  model: string,
+  prompt: string,
+  schema: object,
+  key: string
+): Promise<string> {
+  try {
+    return await callGeminiDirectOnce(model, prompt, schema, key, true, true);
+  } catch (err: unknown) {
+    const st = (err as { status?: number })?.status;
+    const msg = err instanceof Error ? err.message : '';
+    const isKeyErr = /api[\s_-]?key|invalid[\s_-]?key|unauthorized/i.test(msg);
+    if (st === 400 && !isKeyErr) {
+      // Retry once without optional thinkingConfig field
+      try {
+        return await callGeminiDirectOnce(model, prompt, schema, key, false, true);
+      } catch (err2: unknown) {
+        const st2 = (err2 as { status?: number })?.status;
+        if (st2 === 400 && hasUsableSchema(schema)) {
+          return await callGeminiDirectOnce(model, prompt, schema, key, false, false);
+        }
+        throw err2;
+      }
+    }
+    throw err;
+  }
+}
+
+async function callGeminiDirect(
+  configuredModel: string,
+  prompt: string,
+  schema: object,
+  key: string
+): Promise<{ text: string; model: string; autoSwitchedFrom?: string }> {
+  try {
+    const text = await callGeminiDirectWithOptionalFields(configuredModel, prompt, schema, key);
+    return { text, model: configuredModel };
+  } catch (err: unknown) {
+    const st = (err as { status?: number })?.status;
+    const msg = err instanceof Error ? err.message : '';
+    const isModelMissing = st === 404 || /no longer available|model not found/i.test(msg);
+    if (!isModelMissing) {
+      throw attachAiMeta(err, 'direct', configuredModel);
+    }
+    const discovered = await discoverLatestGeminiModel(key, configuredModel);
+    if (!discovered) {
+      throw attachAiMeta(err, 'direct', configuredModel);
+    }
+    try {
+      const text = await callGeminiDirectWithOptionalFields(discovered, prompt, schema, key);
+      setGeminiModel(discovered);
+      return { text, model: discovered, autoSwitchedFrom: configuredModel };
+    } catch (retryErr: unknown) {
+      throw attachAiMeta(retryErr, 'direct', discovered);
+    }
+  }
+}
+
+async function callGeminiServer(
+  configuredModel: string,
+  prompt: string,
+  schema: object
+): Promise<{ text: string; model: string; autoSwitchedFrom?: string; elapsedMs: number }> {
+  const { json, elapsedMs } = await postJson(
+    SERVER_AI_URL,
+    {},
+    {
+      prompt,
+      schema,
+      model: configuredModel,
+    },
+    true
+  );
+  const usedModel = typeof json.model === 'string' && json.model ? json.model : configuredModel;
+  const autoSwitchedFrom =
+    typeof json.autoSwitchedFrom === 'string' && json.autoSwitchedFrom
+      ? json.autoSwitchedFrom
+      : configuredModel && usedModel && configuredModel !== usedModel
+        ? configuredModel
+        : undefined;
+  if (autoSwitchedFrom && usedModel) {
+    setGeminiModel(usedModel);
+  }
+  return {
+    text: String(json.text),
+    model: usedModel,
+    autoSwitchedFrom,
+    elapsedMs: typeof json.elapsedMs === 'number' ? json.elapsedMs : elapsedMs,
+  };
+}
+
 let lastUsedAiModel = '';
 
 export function getLastAiModel(): string {
   return lastUsedAiModel;
 }
 
+function cleanJsonText(raw: string): string {
+  return raw.replace(/```json|```/g, '').trim();
+}
+
 /**
- * Calls the server-side Gemini endpoint (/api/ai/json) and returns the raw JSON text
- * and model that responded. Errors are sanitized and never include credentials.
+ * Runs Smart Add AI:
+ * - Inside Capacitor or when the user set their own key in Settings: calls Gemini REST directly (no /api call).
+ * - Otherwise (web/dev preview without a user key): calls the server route /api/ai/json, falling back to direct if a user key exists.
  */
 export async function callAiJson(
   prompt: string,
@@ -218,54 +513,96 @@ export async function callAiJson(
 ): Promise<{
   text: string;
   provider: AiProvider;
+  path: AiConnectionPath;
   model: string;
   autoSwitchedFrom?: string;
   elapsedMs: number;
 }> {
   const startedAt = Date.now();
+  const isNative = isCapacitorNative();
+  const userKey = getAiKey('gemini').trim();
   const configuredModel = getGeminiModel();
-  try {
-    const { json, elapsedMs } = await postJson(SERVER_AI_URL, {
-      prompt,
-      schema,
-      model: configuredModel,
-    });
-    const usedModel = typeof json.model === 'string' && json.model ? json.model : configuredModel;
-    lastUsedAiModel = usedModel;
-    const autoSwitchedFrom =
-      typeof json.autoSwitchedFrom === 'string' && json.autoSwitchedFrom
-        ? json.autoSwitchedFrom
-        : configuredModel && usedModel && configuredModel !== usedModel
-          ? configuredModel
-          : undefined;
-    if (autoSwitchedFrom && usedModel) {
-      setGeminiModel(usedModel);
+
+  if (isNative || userKey) {
+    if (!userKey) {
+      throw attachAiMeta(
+        new Error('No API key set — add your Gemini API key in Settings'),
+        'direct',
+        configuredModel
+      );
     }
+    try {
+      const res = await callGeminiDirect(configuredModel, prompt, schema, userKey);
+      lastUsedAiModel = res.model;
+      return {
+        text: cleanJsonText(res.text),
+        provider: 'gemini',
+        path: 'direct',
+        model: res.model,
+        autoSwitchedFrom: res.autoSwitchedFrom,
+        elapsedMs: Date.now() - startedAt,
+      };
+    } catch (e) {
+      const wrapped = new Error(`gemini: ${redactKeys((e as Error).message)}`.slice(0, 420));
+      const metaModel = (e as { aiModel?: string })?.aiModel || configuredModel;
+      throw attachAiMeta(wrapped, 'direct', metaModel);
+    }
+  }
+
+  try {
+    const res = await callGeminiServer(configuredModel, prompt, schema);
+    lastUsedAiModel = res.model;
     return {
-      text: String(json.text).replace(/```json|```/g, '').trim(),
+      text: cleanJsonText(res.text),
       provider: 'gemini',
-      model: usedModel,
-      autoSwitchedFrom,
-      elapsedMs: typeof json.elapsedMs === 'number' ? json.elapsedMs : elapsedMs,
+      path: 'server',
+      model: res.model,
+      autoSwitchedFrom: res.autoSwitchedFrom,
+      elapsedMs: res.elapsedMs,
     };
-  } catch (e) {
-    throw new Error(`gemini: ${redactKeys((e as Error).message)}`.slice(0, 420));
-  } finally {
-    void startedAt;
+  } catch (serverErr) {
+    const retryKey = getAiKey('gemini').trim();
+    if (retryKey) {
+      try {
+        const res = await callGeminiDirect(configuredModel, prompt, schema, retryKey);
+        lastUsedAiModel = res.model;
+        return {
+          text: cleanJsonText(res.text),
+          provider: 'gemini',
+          path: 'direct',
+          model: res.model,
+          autoSwitchedFrom: res.autoSwitchedFrom,
+          elapsedMs: Date.now() - startedAt,
+        };
+      } catch (directErr) {
+        const wrapped = new Error(
+          `gemini: ${redactKeys((directErr as Error).message)}`.slice(0, 420)
+        );
+        const metaModel = (directErr as { aiModel?: string })?.aiModel || configuredModel;
+        throw attachAiMeta(wrapped, 'direct', metaModel);
+      }
+    }
+    const wrapped = new Error(`gemini: ${redactKeys((serverErr as Error).message)}`.slice(0, 420));
+    throw attachAiMeta(wrapped, 'server', configuredModel);
   }
 }
 
 export async function testAiConnection(): Promise<{
   ok: boolean;
+  path: AiConnectionPath;
   provider?: AiProvider;
-  model?: string;
+  model: string;
   autoSwitchedFrom?: string;
-  elapsedMs?: number;
+  elapsedMs: number;
   message: string;
 }> {
   const startedAt = Date.now();
+  const initialModel = getGeminiModel();
+  const initialPath: AiConnectionPath =
+    isCapacitorNative() || hasSavedAiKey() ? 'direct' : 'server';
+
   try {
-    const { provider, model, autoSwitchedFrom, elapsedMs } = await callAiJson(
+    const { provider, path, model, autoSwitchedFrom, elapsedMs } = await callAiJson(
       'Return {"ok":true}',
       {
         type: 'OBJECT',
@@ -273,21 +610,26 @@ export async function testAiConnection(): Promise<{
         required: ['ok'],
       }
     );
-    const switchNote = autoSwitchedFrom ? ` (fallback from ${autoSwitchedFrom})` : '';
+    const switchNote = autoSwitchedFrom ? ` (switched from ${autoSwitchedFrom})` : '';
     return {
       ok: true,
+      path,
       provider,
       model,
       autoSwitchedFrom,
       elapsedMs,
-      message: `Gemini (${model}) connected in ${Math.round(elapsedMs)}ms${switchNote}`,
+      message: `Gemini · ${path} · ${model} · ${Math.round(elapsedMs)}ms${switchNote}`,
     };
   } catch (err: unknown) {
     const elapsedMs = Date.now() - startedAt;
+    const usedPath = (err as { aiPath?: AiConnectionPath })?.aiPath || initialPath;
+    const usedModel = (err as { aiModel?: string })?.aiModel || initialModel;
     return {
       ok: false,
+      path: usedPath,
+      model: usedModel,
       elapsedMs,
-      message: classifyAiError(err),
+      message: `${classifyAiError(err)} · path: ${usedPath} · model: ${usedModel} · ${Math.round(elapsedMs)}ms`,
     };
   }
 }

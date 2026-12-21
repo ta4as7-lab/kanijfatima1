@@ -12,7 +12,7 @@ import {
   searchTwoLevelCategories,
 } from './categories';
 import { mapBazarL1ToTwoLevelCategory, resolveBazarCatalog } from './bazarCatalog';
-import { callAiJson } from './aiClient';
+import { callAiJson, hasAnyAiKey } from './aiClient';
 
 /**
  * Offline "smart entry" parser: turns text like "coffee 10, rickshaw 20 bkash, গতকাল lunch ১৫০"
@@ -347,7 +347,7 @@ export async function suggestCategoriesWithAi(
   ctx: SmartEntryContext
 ): Promise<Record<string, { category: string; subCategory: string }>> {
   const uncertain = drafts.filter((d) => d.needsCategory && d.note.trim().length >= 2);
-  if (uncertain.length === 0) return {};
+  if (uncertain.length === 0 || !hasAnyAiKey()) return {};
 
   const hidden = ctx.hiddenCategoryIds || [];
   const allowedParents = [
