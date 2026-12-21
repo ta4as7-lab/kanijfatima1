@@ -17,6 +17,7 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
+  KeyRound,
   Languages,
   Loader2,
   Lock,
@@ -48,7 +49,10 @@ import {
   AiConnectionPath,
   DEFAULT_GEMINI_MODEL,
   getGeminiModel,
+  getUserGeminiKey,
+  removeUserGeminiKey,
   setGeminiModel,
+  setUserGeminiKey,
   testAiConnection,
 } from '../utils/aiClient';
 import {
@@ -316,8 +320,14 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
   } | null>(null);
   const [showCopyBackupFallback, setShowCopyBackupFallback] = useState(false);
 
-  // Smart Add AI model settings & server connection test state
+  // Smart Add AI model settings & server/direct connection test state
   const [aiModelDraft, setAiModelDraft] = useState<string>(() => getGeminiModel());
+  const [savedUserKeyLast4, setSavedUserKeyLast4] = useState<string>(() => {
+    const saved = getUserGeminiKey();
+    return saved ? saved.slice(-4) : '';
+  });
+  const [userKeyDraft, setUserKeyDraft] = useState('');
+  const [showUserKey, setShowUserKey] = useState(false);
   const [aiTesting, setAiTesting] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{
     ok: boolean;
@@ -327,6 +337,27 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
     message: string;
     reason: string;
   } | null>(null);
+
+  const handleSaveUserAiKey = () => {
+    const clean = userKeyDraft.replace(/\s+/g, '').replace(/^["']|["']$/g, '').trim();
+    if (!clean) return;
+    setUserGeminiKey(clean);
+    const saved = getUserGeminiKey();
+    setSavedUserKeyLast4(saved ? saved.slice(-4) : '');
+    setUserKeyDraft('');
+    setShowUserKey(false);
+    setAiTestResult(null);
+    onNotify?.(isEn ? 'AI key saved on this phone' : 'AI কী এই ফোনে সেভ হয়েছে');
+  };
+
+  const handleRemoveUserAiKey = () => {
+    removeUserGeminiKey();
+    setSavedUserKeyLast4('');
+    setUserKeyDraft('');
+    setShowUserKey(false);
+    setAiTestResult(null);
+    onNotify?.(isEn ? 'AI key removed' : 'AI কী মুছে ফেলা হয়েছে');
+  };
 
   const handleSaveAiSettings = () => {
     setGeminiModel(aiModelDraft);
@@ -2628,6 +2659,79 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
                       : 'AI সংযোগ পরীক্ষা'}
                 </span>
               </button>
+            </div>
+
+            <div className="space-y-1.5 pt-2 border-t border-[#ECECF1] dark:border-[#2A2536]">
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  <KeyRound className="w-3.5 h-3.5 text-[#E2136E] dark:text-[#FF4D94] shrink-0" />
+                  <span>{isEn ? 'AI key' : 'AI কী'}</span>
+                </label>
+                {savedUserKeyLast4 && (
+                  <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                    {isEn ? `Saved: •••• ${savedUserKeyLast4}` : `সেভ করা: •••• ${savedUserKeyLast4}`}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type={showUserKey ? 'text' : 'password'}
+                  value={userKeyDraft}
+                  onChange={(e) => setUserKeyDraft(e.target.value)}
+                  placeholder={
+                    savedUserKeyLast4
+                      ? `•••• ${savedUserKeyLast4}`
+                      : isEn
+                        ? 'Paste Gemini API key'
+                        : 'Gemini API কী পেস্ট করুন'
+                  }
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs font-mono text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowUserKey((v) => !v)}
+                  aria-label={
+                    showUserKey
+                      ? isEn
+                        ? 'Hide key'
+                        : 'কী লুকান'
+                      : isEn
+                        ? 'Show key'
+                        : 'কী দেখান'
+                  }
+                  className="min-h-[40px] min-w-[40px] rounded-xl border border-[#ECECF1] dark:border-[#2A2536] bg-white dark:bg-[#1C1923] flex items-center justify-center text-slate-500 dark:text-slate-300 shrink-0"
+                >
+                  {showUserKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveUserAiKey}
+                  disabled={!userKeyDraft.trim()}
+                  className="min-h-[38px] px-4 rounded-xl bg-gradient-to-r from-[#E2136E] to-[#FF4D94] text-xs font-bold text-white disabled:opacity-40 whitespace-nowrap"
+                >
+                  {isEn ? 'Save' : 'সেভ'}
+                </button>
+                {savedUserKeyLast4 && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveUserAiKey}
+                    className="min-h-[38px] px-3 rounded-xl border border-red-200 dark:border-red-900 bg-white dark:bg-[#1C1923] text-xs font-semibold text-red-600 dark:text-red-400 whitespace-nowrap"
+                  >
+                    {isEn ? 'Remove' : 'মুছুন'}
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] leading-snug text-[#7A8190] dark:text-slate-400">
+                {isEn
+                  ? 'Get a free key at aistudio.google.com/apikey. The key stays on this phone.'
+                  : 'aistudio.google.com/apikey থেকে বিনামূল্যে কী নিন। কী শুধু এই ফোনে থাকে।'}
+              </p>
             </div>
 
             {aiTestResult && (

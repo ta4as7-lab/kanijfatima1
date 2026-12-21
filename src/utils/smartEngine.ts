@@ -3,7 +3,8 @@ import { getTodayISO, toEnglishDigits } from './bengali';
 import {
   callAiJson,
   classifyAiError,
-  isServerAiRouteAllowed,
+  getUserGeminiKey,
+  hasAnyAiKey,
 } from './aiClient';
 import {
   BUILTIN_SUBCATEGORIES,
@@ -766,7 +767,7 @@ export async function resolveUnknownItemsWithAi(
     return { items: offlineItems, usedAi: false, aiSkippedReason: 'offline' };
   }
 
-  if (!isServerAiRouteAllowed()) {
+  if (!hasAnyAiKey()) {
     return { items: offlineItems, usedAi: false, aiSkippedReason: 'no-key' };
   }
 
@@ -823,9 +824,14 @@ export async function resolveUnknownItemsWithAi(
 
   const maxOutputTokens = Math.min(600, Math.max(256, unknownItems.length * 140));
 
+  const isServerUnavailableMsg = (raw: string): boolean =>
+    /VITE_API_BASE|Server returned HTML|Server endpoint not configured|Server route not available|Server endpoint not reachable|AI service is unavailable/i.test(
+      raw
+    );
+
   const formatSmartAiError = (err: unknown): string => {
     const classified = classifyAiError(err);
-    if (/VITE_API_BASE|Server returned HTML|Server endpoint not configured/i.test(classified)) {
+    if (isServerUnavailableMsg(classified)) {
       return 'AI service is unavailable in this app';
     }
     return classified;
@@ -941,6 +947,10 @@ export async function resolveUnknownItemsWithAi(
 
     return { items: updated, usedAi: true };
   } catch (err: unknown) {
+    const classified = classifyAiError(err);
+    if (!getUserGeminiKey() && isServerUnavailableMsg(classified)) {
+      return { items: offlineItems, usedAi: false, aiSkippedReason: 'no-key' };
+    }
     return {
       items: offlineItems,
       usedAi: false,

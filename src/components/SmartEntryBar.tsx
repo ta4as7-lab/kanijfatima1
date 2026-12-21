@@ -30,7 +30,8 @@ import {
 } from '../utils/smartEngine';
 import {
   classifyAiError,
-  isServerAiRouteAllowed,
+  getUserGeminiKey,
+  hasAnyAiKey,
 } from '../utils/aiClient';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { CategoryPicker } from './CategoryPicker';
@@ -170,7 +171,7 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
       return;
     }
 
-    if (!isServerAiRouteAllowed()) {
+    if (!hasAnyAiKey()) {
       setAiSkippedReason('no-key');
       return;
     }
@@ -238,7 +239,17 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
       }
     } catch (err: unknown) {
       if (seq !== seqRef.current) return;
-      const reason = shortAiReason(classifyAiError(err));
+      const classified = classifyAiError(err);
+      if (
+        !getUserGeminiKey() &&
+        /VITE_API_BASE|Server returned HTML|Server endpoint not configured|Server route not available|Server endpoint not reachable/i.test(
+          classified
+        )
+      ) {
+        setAiSkippedReason('no-key');
+        return;
+      }
+      const reason = shortAiReason(classified);
       setAiSkippedReason('error');
       setRowAiErrors(() => {
         const next: Record<string, string> = {};
@@ -272,7 +283,7 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
       return;
     }
 
-    if (!isServerAiRouteAllowed()) {
+    if (!hasAnyAiKey()) {
       setAiSkippedReason('no-key');
       setRowAiErrors((prev) => {
         if (!prev[key]) return prev;
@@ -347,7 +358,17 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
       }
     } catch (err: unknown) {
       if (batchSeq !== seqRef.current || removedKeysRef.current.has(key)) return;
-      const reason = shortAiReason(classifyAiError(err));
+      const classified = classifyAiError(err);
+      if (
+        !getUserGeminiKey() &&
+        /VITE_API_BASE|Server returned HTML|Server endpoint not configured|Server route not available|Server endpoint not reachable/i.test(
+          classified
+        )
+      ) {
+        setAiSkippedReason('no-key');
+        return;
+      }
+      const reason = shortAiReason(classified);
       setAiSkippedReason('error');
       setRowAiErrors((prev) => ({ ...prev, [key]: reason }));
     } finally {
@@ -568,6 +589,14 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {aiSkippedReason === 'no-key' && (
+            <p className="text-[11px] font-medium text-[#7A8190] dark:text-slate-400 px-1">
+              {isEn
+                ? 'Add an AI key in Settings to improve detection'
+                : 'আরও ভালো শনাক্তের জন্য সেটিংসে AI কী যোগ করুন'}
+            </p>
+          )}
 
           <div className="space-y-2">
             {items.map((it) => {
