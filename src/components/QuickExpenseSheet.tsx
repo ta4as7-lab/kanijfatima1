@@ -42,7 +42,6 @@ import {
 import { markDialogClosed } from '../utils/dialogBackStack';
 import { AccountSelector } from './AccountSelector';
 import { CategoryPicker } from './CategoryPicker';
-import { SmartEntryPanel } from './SmartEntryPanel';
 import { CategoryIcon } from './CategoryIcon';
 
 type SplitPartSource = 'bkash' | 'bank' | 'cash' | 'reserve' | 'loan' | 'credit';
@@ -143,8 +142,6 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
   const [creditPaymentSource, setCreditPaymentSource] = useState<'none' | CashOrReserveAccountId>('none');
   const [creditImmediatePaidStr, setCreditImmediatePaidStr] = useState<string>('');
   const [date, setDate] = useState(getTodayISO());
-  // True while the Smart entry panel shows drafts; the manual form is hidden meanwhile.
-  const [smartActive, setSmartActive] = useState(false);
   const [note, setNote] = useState('');
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
   const [showDetails, setShowDetails] = useState(!quickMode);
@@ -1112,27 +1109,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
               </button>
             </div>
 
-            {!initialEntry && (
-              <SmartEntryPanel
-                lang={lang}
-                defaultAccount={defaultAccount}
-                balances={balances}
-                expenses={recentExpenses}
-                customCategories={customCategories}
-                customParentCategories={customParentCategories}
-                categoryOverrides={categoryOverrides}
-                hiddenCategoryIds={hiddenCategoryIds}
-                categoryOrder={categoryOrder}
-                recentCategoryIds={recentCategoryIds}
-                lastSubByParent={lastSubByParent}
-                onCreateCustomCategory={onCreateCustomCategory}
-                onSaveOne={(entry) => onSave(entry)}
-                onSaved={() => onClose()}
-                onActiveChange={setSmartActive}
-              />
-            )}
-
-            <form onSubmit={handleSubmit} className={`space-y-4 ${smartActive ? 'hidden' : ''}`}>
+            <form onSubmit={handleSubmit} className="space-y-4">
               <div className="rounded-[18px] bg-[#FDE7F1]/55 dark:bg-[#E2136E]/12 border border-[#E2136E]/25 p-4 text-center">
                 <label
                   htmlFor="expense-amount"
