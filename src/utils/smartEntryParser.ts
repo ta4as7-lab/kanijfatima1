@@ -120,6 +120,17 @@ const KEYWORD_RULES: { words: string[]; category: string; subCategory: string }[
   { words: ['flexiload', 'ফ্লেক্সিলোড', 'data pack', 'ডাটা'], category: 'bills', subCategory: 'internet_talktime' },
   { words: ['medicine', 'tablet', 'ট্যাবলেট', 'syrup', 'সিরাপ'], category: 'health', subCategory: 'medicine' },
   { words: ['taxi', 'ট্যাক্সি', 'cab'], category: 'transport', subCategory: 'general' },
+  {
+    words: [
+      'sesame', 'white sesame', 'black sesame', 'til', 'তিল', 'সাদা তিল', 'সরিষা',
+      'হলুদ', 'coriander', 'ধনিয়া', 'দারুচিনি', 'clove', 'cloves', 'লবঙ্গ',
+      'dahi', 'yogurt', 'yoghurt', 'দই', 'honey', 'মধু',
+      'oats', 'cornflakes', 'corn flakes', 'masala', 'tamarind', 'তেঁতুল',
+      'sauce', 'ketchup', 'pickle', 'আচার', 'jam', 'vinegar', 'ভিনেগার',
+    ],
+    category: 'food',
+    subCategory: 'groceries',
+  },
 ];
 
 export function normalizeNoteKey(raw: string): string {

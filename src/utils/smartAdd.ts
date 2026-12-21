@@ -78,7 +78,7 @@ export function learnMapping(note: string, parentId: string, subId: string): voi
 function normalizeWord(s: string): string {
   return toEnglishDigits(s || '')
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -195,7 +195,7 @@ function buildCandidates(ctx: SmartAddContext): SubCandidate[] {
       const rawWords: { raw: string; norm: string }[] = [];
       const seenNorm = new Set<string>();
       for (const rn of rawNames) {
-        const clean = rn.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+        const clean = rn.replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
         for (const tok of clean.split(' ')) {
           const norm = normalizeWord(tok);
           if (norm.length >= 2 && !seenNorm.has(norm)) {
@@ -374,13 +374,17 @@ function matchCategory(
     lenDiff: number;
   } | null = null;
   for (const w of words) {
-    if (w.length < 4) continue;
-    const maxDist = w.length >= 7 ? 2 : 1;
     const wIsBn = isBengali(w);
+    // One-letter differences change the meaning of short words (honey/money, আচার/আঠার,
+    // তিল/তেল), so typo matching only applies to longer words.
+    if (w.length < (wIsBn ? 7 : 5)) continue;
+    const maxDist = !wIsBn && w.length >= 7 ? 2 : 1;
     for (const c of cands) {
       for (const rw of c.rawWords) {
         if (rw.norm.length < 4) continue;
         if (isBengali(rw.norm) !== wIsBn) continue;
+        // Typos rarely change the first letter; this also stops honey -> money style matches.
+        if (!wIsBn && w[0] !== rw.norm[0]) continue;
         if (Math.abs(w.length - rw.norm.length) > maxDist) continue;
         const dist = levenshtein(w, rw.norm);
         if (dist > 0 && dist <= maxDist) {

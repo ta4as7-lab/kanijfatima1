@@ -182,6 +182,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
   const [usedModel, setUsedModel] = useState('');
   // Short, non-error hint shown with the offline result when AI could not run (no key / request failed)
   const [aiHint, setAiHint] = useState(false);
+  const [aiFailReason, setAiFailReason] = useState('');
   const [showKeySheet, setShowKeySheet] = useState(false);
   const { hasKey: hasAiKey } = useAiKeyStatus();
   const [aiImproving, setAiImproving] = useState(false);
@@ -226,6 +227,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
     editedIndicesRef.current = new Set();
     removedIndicesRef.current = new Set();
     setAiHint(false);
+    setAiFailReason('');
     setUsedAi(false);
     setUsedModel('');
 
@@ -332,6 +334,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
       } else if (res.aiError) {
         // Request failed: keep the offline result and show the gentle hint (details: Settings → Test AI connection)
         setAiHint(true);
+        setAiFailReason(res.aiErrorMessage || '');
         if (!local.length) {
           onNotify(
             isEn
@@ -686,13 +689,24 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
             <button
               type="button"
               onClick={() => setShowKeySheet(true)}
-              className="w-full flex items-center gap-1.5 text-left text-[11px] font-medium text-slate-500 dark:text-slate-400"
+              className="w-full flex items-start gap-1.5 text-left text-[11px] font-medium text-slate-500 dark:text-slate-400"
             >
-              <KeyRound size={12} className="shrink-0 text-[#E2136E] dark:text-[#FF4D94]" />
-              <span>
-                {isEn
-                  ? 'Add an AI key in Settings to improve detection'
-                  : 'সেটিংসে AI কী যোগ করলে শনাক্তকরণ আরও ভালো হবে'}
+              <KeyRound size={12} className="shrink-0 mt-0.5 text-[#E2136E] dark:text-[#FF4D94]" />
+              <span className="min-w-0">
+                {hasAiKey && aiFailReason ? (
+                  <>
+                    {isEn
+                      ? 'AI could not run, offline result shown. Check Settings → Test AI connection.'
+                      : 'AI চালানো যায়নি, অফলাইন ফলাফল দেখানো হচ্ছে। সেটিংসে "AI সংযোগ পরীক্ষা" দেখুন।'}
+                    <span className="block mt-0.5 text-[10px] font-normal font-mono break-words leading-snug opacity-80">
+                      {aiFailReason.slice(0, 160)}
+                    </span>
+                  </>
+                ) : isEn ? (
+                  'Add an AI key in Settings to improve detection'
+                ) : (
+                  'সেটিংসে AI কী যোগ করলে শনাক্তকরণ আরও ভালো হবে'
+                )}
               </span>
             </button>
           )}
