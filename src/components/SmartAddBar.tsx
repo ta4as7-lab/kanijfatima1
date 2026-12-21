@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Check, Loader2, Send, Sparkles, X } from 'lucide-react';
+import { Check, KeyRound, Loader2, Send, Sparkles, X } from 'lucide-react';
 import {
   BazarItemMeta,
   BazarListItem,
@@ -27,6 +27,8 @@ import { ResolvedBazarCatalog } from '../utils/bazarCatalog';
 import { toBazarPayload } from '../utils/bazarSmartAdd';
 import { learnMapping } from '../utils/smartAdd';
 import { getLastAiModel, hasAnyAiKey } from '../utils/aiClient';
+import { useAiKeyStatus } from '../hooks/useAiKey';
+import { AiKeySheet } from './AiKeySheet';
 import { normalizeSmartText } from '../utils/smartEntry';
 import {
   UniversalIntent,
@@ -178,8 +180,10 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
   const [items, setItems] = useState<UniversalSmartItem[] | null>(null);
   const [usedAi, setUsedAi] = useState(false);
   const [usedModel, setUsedModel] = useState('');
-  const [aiError, setAiError] = useState(false);
-  const [aiErrorMessage, setAiErrorMessage] = useState('');
+  // Short, non-error hint shown with the offline result when AI could not run (no key / request failed)
+  const [aiHint, setAiHint] = useState(false);
+  const [showKeySheet, setShowKeySheet] = useState(false);
+  const { hasKey: hasAiKey } = useAiKeyStatus();
   const [aiImproving, setAiImproving] = useState(false);
   const parseSeqRef = useRef(0);
   const editedIndicesRef = useRef<Set<number>>(new Set());
@@ -221,8 +225,7 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
     const seq = ++parseSeqRef.current;
     editedIndicesRef.current = new Set();
     removedIndicesRef.current = new Set();
-    setAiError(false);
-    setAiErrorMessage('');
+    setAiHint(false);
     setUsedAi(false);
     setUsedModel('');
 
@@ -240,18 +243,29 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
     // 1) Show offline detection immediately so the user never waits
     const local = parseUniversalLocal(t, ctx);
     initialKeysRef.current = local.map((it) => it.key);
-    const shouldRunAi = hasAnyAiKey() && needsUniversalAi(local);
+    const aiAvailable = hasAnyAiKey();
+    const shouldRunAi = aiAvailable && needsUniversalAi(local);
+    // No key (and no allowed server route): keep the offline result and just suggest adding a key
+    const missingKeyHint = !aiAvailable && needsUniversalAi(local);
 
     if (local.length > 0) {
       setItems(local);
       setLoading(false);
+      if (missingKeyHint) setAiHint(true);
     } else if (!shouldRunAi) {
       setLoading(false);
       setAiImproving(false);
       onNotify(
-        isEn
+        (isEn
           ? 'Nothing detected. Example: coffee 10, tomato 2 kg 120'
-          : 'কিছু শনাক্ত হয়নি। উদাহরণ: চা ১০, টমেটো ২ কেজি ১২০'
+          : 'কিছু শনাক্ত হয়নি। উদাহরণ: চা ১০, টমেটো ২ কেজি ১২০') +
+          (missingKeyHint
+            ? ` — ${
+                isEn
+                  ? 'Add an AI key in Settings to improve detection'
+                  : 'সেটিংসে AI কী যোগ করলে শনাক্তকরণ আরও ভালো হবে'
+              }`
+            : '')
       );
       return;
     } else {
@@ -316,8 +330,8 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
           setUsedModel(getLastAiModel());
         }
       } else if (res.aiError) {
-        setAiError(true);
-        setAiErrorMessage(res.aiErrorMessage || '');
+        // Request failed: keep the offline result and show the gentle hint (details: Settings → Test AI connection)
+        setAiHint(true);
         if (!local.length) {
           onNotify(
             isEn
@@ -613,6 +627,19 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
         />
         <button
           type="button"
+          onClick={() => setShowKeySheet(true)}
+          aria-label={isEn ? 'AI key' : 'AI কী'}
+          title={isEn ? 'AI key' : 'AI কী'}
+          className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl shrink-0 ${
+            hasAiKey
+              ? 'text-emerald-600 dark:text-emerald-400'
+              : 'text-slate-400 dark:text-slate-500'
+          }`}
+        >
+          <KeyRound size={17} />
+        </button>
+        <button
+          type="button"
           onClick={() => void handleParse()}
           disabled={!text.trim() || loading}
           aria-label="Send"
@@ -655,25 +682,19 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
             </button>
           </div>
 
-          {aiError && (
-            <div className="space-y-0.5">
-              <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+          {aiHint && (
+            <button
+              type="button"
+              onClick={() => setShowKeySheet(true)}
+              className="w-full flex items-center gap-1.5 text-left text-[11px] font-medium text-slate-500 dark:text-slate-400"
+            >
+              <KeyRound size={12} className="shrink-0 text-[#E2136E] dark:text-[#FF4D94]" />
+              <span>
                 {isEn
-                  ? 'AI unavailable, used offline detection.'
-                  : 'AI পাওয়া যায়নি, অফলাইন ডিটেকশন ব্যবহার হয়েছে।'}
-              </p>
-              {(aiErrorMessage || 'Server route not available in this app')
-                .split(' | ')
-                .slice(0, 3)
-                .map((line, i) => (
-                  <p
-                    key={i}
-                    className="text-[10px] text-slate-500 dark:text-slate-400 break-words font-mono leading-snug"
-                  >
-                    {line.slice(0, 220)}
-                  </p>
-                ))}
-            </div>
+                  ? 'Add an AI key in Settings to improve detection'
+                  : 'সেটিংসে AI কী যোগ করলে শনাক্তকরণ আরও ভালো হবে'}
+              </span>
+            </button>
           )}
 
           {items.map((it) => {
@@ -1242,6 +1263,13 @@ export const SmartAddBar: React.FC<SmartAddBarProps> = ({
           </div>
         </div>
       )}
+
+      <AiKeySheet
+        open={showKeySheet}
+        isEn={isEn}
+        onClose={() => setShowKeySheet(false)}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

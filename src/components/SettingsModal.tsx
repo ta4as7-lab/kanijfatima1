@@ -48,13 +48,13 @@ import { isNativeCapacitor } from '../utils/notifications';
 import {
   AiConnectionPath,
   DEFAULT_GEMINI_MODEL,
-  getAiKey,
   getGeminiModel,
-  hasSavedAiKey,
-  setAiKey,
+  isServerAiRouteAllowed,
   setGeminiModel,
   testAiConnection,
 } from '../utils/aiClient';
+import { useAiKeyStatus } from '../hooks/useAiKey';
+import { AiKeySheet } from './AiKeySheet';
 import {
   CashAccountId,
   CategoryGroupId,
@@ -321,8 +321,9 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
   const [showCopyBackupFallback, setShowCopyBackupFallback] = useState(false);
 
   // Smart Add AI settings & connection test state (key stored only on device, excluded from backups)
-  const [aiKeyDraft, setAiKeyDraft] = useState<string>(() => getAiKey('gemini'));
-  const [aiHasUserKey, setAiHasUserKey] = useState<boolean>(() => hasSavedAiKey());
+  // The full key is never held in this component: only its masked form (last 4 characters).
+  const { hasKey: aiHasUserKey, masked: aiKeyMasked } = useAiKeyStatus();
+  const [showAiKeySheet, setShowAiKeySheet] = useState(false);
   const [aiModelDraft, setAiModelDraft] = useState<string>(() => getGeminiModel());
   const [aiTesting, setAiTesting] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{
@@ -331,27 +332,22 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
     model: string;
     elapsedMs: number;
     message: string;
+    reason: string;
   } | null>(null);
 
   const handleSaveAiSettings = () => {
-    setAiKey('gemini', aiKeyDraft);
     setGeminiModel(aiModelDraft);
-    setAiHasUserKey(hasSavedAiKey());
     setAiModelDraft(getGeminiModel());
     setAiTestResult(null);
     onNotify?.(
       isEn
-        ? 'AI settings saved on this device'
-        : 'AI সেটিংস এই ডিভাইসে সেভ হয়েছে'
+        ? 'AI model saved on this device'
+        : 'AI মডেল এই ডিভাইসে সেভ হয়েছে'
     );
   };
 
   const handleTestAiConnection = async () => {
     if (aiTesting) return;
-    if (aiKeyDraft.trim() !== getAiKey('gemini')) {
-      setAiKey('gemini', aiKeyDraft);
-      setAiHasUserKey(hasSavedAiKey());
-    }
     const cleanModel = aiModelDraft.trim().replace(/^models\//i, '') || DEFAULT_GEMINI_MODEL;
     if (cleanModel !== getGeminiModel()) {
       setGeminiModel(cleanModel);
@@ -367,6 +363,7 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
         model: res.model,
         elapsedMs: res.elapsedMs,
         message: res.message,
+        reason: res.reason,
       });
     } finally {
       setAiTesting(false);
@@ -2576,7 +2573,7 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
             )}
           </div>
 
-          {/* Smart Add AI Settings & Connection Test */}
+          {/* AI key / AI কী — Smart Add AI settings & connection test */}
           <div className="p-3.5 rounded-[18px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -2589,76 +2586,74 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
                 />
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5]">
-                    {isEn ? 'Smart Add AI' : 'স্মার্ট অ্যাড AI'}
+                    {isEn ? 'AI key' : 'AI কী'}
                   </p>
                   <p className="text-xs text-[#7A8190] dark:text-slate-400">
                     {isEn
-                      ? 'Android / custom key connects directly to Google Gemini. Stored only on this device, excluded from backups.'
-                      : 'অ্যান্ড্রয়েড অ্যাপে বা নিজস্ব কী দিলে সরাসরি Google Gemini-তে সংযোগ হয়। শুধু এই ডিভাইসে থাকে, ব্যাকআপে যায় না।'}
+                      ? 'Your own Gemini key connects this phone directly to Google Gemini. Stored only on this device, excluded from backups.'
+                      : 'আপনার নিজের Gemini কী দিলে এই ফোন সরাসরি Google Gemini-তে সংযোগ করে। শুধু এই ডিভাইসে থাকে, ব্যাকআপে যায় না।'}
                   </p>
                 </div>
               </div>
-              <span
-                className={`text-[11px] font-bold shrink-0 ${
-                  aiHasUserKey
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : isNativeCapacitor()
-                      ? 'text-amber-600 dark:text-amber-400'
-                      : 'text-slate-500 dark:text-slate-400'
-                }`}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] flex items-center">
+                <span
+                  className={`text-xs font-mono truncate ${
+                    aiHasUserKey
+                      ? 'text-[#1F2430] dark:text-[#F1EEF5]'
+                      : 'text-slate-400 dark:text-slate-500'
+                  }`}
+                >
+                  {aiHasUserKey
+                    ? aiKeyMasked
+                    : isEn
+                      ? isServerAiRouteAllowed()
+                        ? 'No key (using dev server)'
+                        : 'No key saved'
+                      : isServerAiRouteAllowed()
+                        ? 'কী নেই (ডেভ সার্ভার)'
+                        : 'কোনো কী সেভ নেই'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAiKeySheet(true)}
+                className="min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-[#E2136E] to-[#FF4D94] text-xs font-bold text-white whitespace-nowrap"
               >
                 {aiHasUserKey
                   ? isEn
-                    ? 'Direct key'
-                    : 'নিজস্ব কী'
-                  : isNativeCapacitor()
-                    ? isEn
-                      ? 'Key needed'
-                      : 'কী দিন'
-                    : isEn
-                      ? 'Server'
-                      : 'সার্ভার'}
-              </span>
+                    ? 'Change'
+                    : 'বদলান'
+                  : isEn
+                    ? 'Add key'
+                    : 'কী দিন'}
+              </button>
             </div>
 
-            <div className="space-y-2">
-              <div className="space-y-1">
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                  {isEn ? 'Gemini API key (device only)' : 'Gemini API কী (শুধু এই ডিভাইসে)'}
-                </label>
-                <input
-                  type="password"
-                  value={aiKeyDraft}
-                  onChange={(e) => setAiKeyDraft(e.target.value)}
-                  placeholder={isEn ? 'Paste Gemini API key…' : 'Gemini API কী লিখুন…'}
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs font-mono text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                  {isEn ? 'AI model' : 'AI মডেল'}
-                </label>
-                <input
-                  type="text"
-                  value={aiModelDraft}
-                  onChange={(e) => setAiModelDraft(e.target.value)}
-                  placeholder={DEFAULT_GEMINI_MODEL}
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs font-mono text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
-                />
-              </div>
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                {isEn ? 'AI model' : 'AI মডেল'}
+              </label>
+              <input
+                type="text"
+                value={aiModelDraft}
+                onChange={(e) => setAiModelDraft(e.target.value)}
+                placeholder={DEFAULT_GEMINI_MODEL}
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs font-mono text-[#1F2430] dark:text-[#F1EEF5] focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
+              />
             </div>
 
             <div className="flex flex-wrap gap-2 pt-0.5">
               <button
                 type="button"
                 onClick={handleSaveAiSettings}
-                className="min-h-[40px] px-4 rounded-xl bg-gradient-to-r from-[#E2136E] to-[#FF4D94] text-xs font-bold text-white whitespace-nowrap"
+                className="min-h-[40px] px-4 rounded-xl border border-[#ECECF1] dark:border-[#2A2536] bg-white dark:bg-[#1C1923] text-xs font-bold text-[#1F2430] dark:text-slate-200 whitespace-nowrap"
               >
-                {isEn ? 'Save' : 'সংরক্ষণ'}
+                {isEn ? 'Save model' : 'মডেল সেভ'}
               </button>
               <button
                 type="button"
@@ -2694,24 +2689,34 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
                 <p className="font-semibold">
                   {aiTestResult.ok
                     ? isEn
-                      ? `Success: ${aiTestResult.message}`
-                      : `সফল: ${aiTestResult.message}`
+                      ? 'Success'
+                      : 'সফল'
                     : isEn
-                      ? `Connection failed (${aiTestResult.path} · ${aiTestResult.model} · ${Math.round(aiTestResult.elapsedMs)}ms)`
-                      : `সংযোগ ব্যর্থ (${aiTestResult.path} · ${aiTestResult.model} · ${Math.round(aiTestResult.elapsedMs)}ms)`}
+                      ? 'Connection failed'
+                      : 'সংযোগ ব্যর্থ'}
                 </p>
-                {!aiTestResult.ok &&
-                  aiTestResult.message
-                    .split(' | ')
-                    .slice(0, 3)
-                    .map((line, i) => (
-                      <p key={i} className="text-[10px] font-mono break-words leading-snug opacity-90">
-                        {line.slice(0, 220)}
-                      </p>
-                    ))}
+                <p className="text-[11px] font-mono break-words leading-snug">
+                  {isEn ? 'Path' : 'পথ'}: {aiTestResult.path}
+                </p>
+                <p className="text-[11px] font-mono break-words leading-snug">
+                  {isEn ? 'Model' : 'মডেল'}: {aiTestResult.model}
+                </p>
+                <p className="text-[11px] font-mono break-words leading-snug">
+                  {isEn ? 'Time' : 'সময়'}: {Math.round(aiTestResult.elapsedMs)}ms
+                </p>
+                <p className="text-[11px] font-mono break-words leading-snug">
+                  {isEn ? 'Reason' : 'কারণ'}: {aiTestResult.reason.slice(0, 220)}
+                </p>
               </div>
             )}
           </div>
+
+          <AiKeySheet
+            open={showAiKeySheet}
+            isEn={isEn}
+            onClose={() => setShowAiKeySheet(false)}
+            onNotify={onNotify}
+          />
 
           {/* Report Link Configuration (রিপোর্ট লিংক) */}
           <form

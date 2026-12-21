@@ -14,21 +14,161 @@ export function isCapacitorNative(): boolean {
   return Boolean(cap?.isNativePlatform?.());
 }
 
-export function getAiKey(provider: AiProvider): string {
+/* ------------------------------------------------------------------ */
+/* Device-only key storage                                             */
+/* Keys live ONLY on this device: Capacitor Preferences when the       */
+/* plugin exists in the installed app, otherwise localStorage. They    */
+/* are never part of HisabData, so backups/exports/reports never       */
+/* contain them. Reads are synchronous from an in-memory cache that is */
+/* filled once at startup (see hydrateAiKeys).                         */
+/* ------------------------------------------------------------------ */
+
+interface PreferencesPlugin {
+  get: (o: { key: string }) => Promise<{ value: string | null }>;
+  set: (o: { key: string; value: string }) => Promise<void>;
+  remove: (o: { key: string }) => Promise<void>;
+}
+
+function getPreferencesPlugin(): PreferencesPlugin | undefined {
+  if (!isCapacitorNative()) return undefined;
   try {
-    return localStorage.getItem(KEY_STORAGE[provider]) || '';
+    const cap = (window as unknown as {
+      Capacitor?: {
+        Plugins?: Record<string, unknown>;
+        isPluginAvailable?: (name: string) => boolean;
+        registerPlugin?: (name: string) => unknown;
+      };
+    }).Capacitor;
+    const direct = cap?.Plugins?.Preferences as PreferencesPlugin | undefined;
+    if (direct && typeof direct.get === 'function') return direct;
+    if (cap?.isPluginAvailable?.('Preferences') && cap.registerPlugin) {
+      const reg = cap.registerPlugin('Preferences') as PreferencesPlugin | undefined;
+      if (reg && typeof reg.get === 'function') return reg;
+    }
+  } catch {
+    /* plugin not available */
+  }
+  return undefined;
+}
+
+const keyCache: Partial<Record<AiProvider, string>> = {};
+const keyListeners = new Set<() => void>();
+let keyVersion = 0;
+
+function notifyKeyChange(): void {
+  keyVersion += 1;
+  keyListeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      /* ignore listener errors */
+    }
+  });
+}
+
+/** For useSyncExternalStore: re-render when a key is saved or removed. */
+export function subscribeAiKey(listener: () => void): () => void {
+  keyListeners.add(listener);
+  return () => {
+    keyListeners.delete(listener);
+  };
+}
+
+export function getAiKeyVersion(): number {
+  return keyVersion;
+}
+
+function readLocalKey(provider: AiProvider): string {
+  try {
+    return (localStorage.getItem(KEY_STORAGE[provider]) || '').trim();
   } catch {
     return '';
   }
 }
 
-export function setAiKey(provider: AiProvider, key: string): void {
+function writeLocalKey(provider: AiProvider, key: string): void {
   try {
-    if (key.trim()) localStorage.setItem(KEY_STORAGE[provider], key.trim());
+    if (key) localStorage.setItem(KEY_STORAGE[provider], key);
     else localStorage.removeItem(KEY_STORAGE[provider]);
   } catch {
     /* ignore */
   }
+}
+
+let keysReady: Promise<void> | null = null;
+
+/**
+ * Loads saved keys into memory once. On the installed app this reads Capacitor
+ * Preferences (and moves any older localStorage key into it); on web it reads localStorage.
+ */
+export function hydrateAiKeys(): Promise<void> {
+  if (keysReady) return keysReady;
+  keysReady = (async () => {
+    const prefs = getPreferencesPlugin();
+    for (const provider of Object.keys(KEY_STORAGE) as AiProvider[]) {
+      if (keyCache[provider] !== undefined) continue; // user already changed it this session
+      let value = '';
+      if (prefs) {
+        try {
+          const res = await prefs.get({ key: KEY_STORAGE[provider] });
+          value = (res?.value || '').trim();
+          if (!value) {
+            const legacy = readLocalKey(provider);
+            if (legacy) {
+              await prefs.set({ key: KEY_STORAGE[provider], value: legacy });
+              writeLocalKey(provider, '');
+              value = legacy;
+            }
+          } else if (readLocalKey(provider)) {
+            writeLocalKey(provider, '');
+          }
+        } catch {
+          value = readLocalKey(provider);
+        }
+      } else {
+        value = readLocalKey(provider);
+      }
+      if (keyCache[provider] === undefined) keyCache[provider] = value;
+    }
+    notifyKeyChange();
+  })();
+  return keysReady;
+}
+
+export function getAiKey(provider: AiProvider): string {
+  const cached = keyCache[provider];
+  if (cached !== undefined) return cached;
+  // Before hydration finishes on web, localStorage is a safe synchronous read.
+  return getPreferencesPlugin() ? '' : readLocalKey(provider);
+}
+
+export function setAiKey(provider: AiProvider, key: string): void {
+  const clean = key.replace(/\s+/g, '').replace(/^["']|["']$/g, '');
+  keyCache[provider] = clean;
+  notifyKeyChange();
+  const prefs = getPreferencesPlugin();
+  const persistLocal = () => writeLocalKey(provider, clean);
+  if (!prefs) {
+    persistLocal();
+    return;
+  }
+  const op = clean
+    ? prefs.set({ key: KEY_STORAGE[provider], value: clean })
+    : prefs.remove({ key: KEY_STORAGE[provider] });
+  void Promise.resolve(op)
+    .then(() => writeLocalKey(provider, '')) // never keep a second copy
+    .catch(persistLocal);
+}
+
+/** Masked form for display: only the last 4 characters are ever shown. */
+export function maskAiKey(key: string): string {
+  const k = key.trim();
+  if (!k) return '';
+  return k.length >= 8 ? `•••• ${k.slice(-4)}` : '••••';
+}
+
+export function getMaskedAiKey(provider: AiProvider = 'gemini'): string {
+  return maskAiKey(getAiKey(provider));
 }
 
 /** True when the user has saved their own Gemini key on this device. */
@@ -37,14 +177,18 @@ export function hasSavedAiKey(): boolean {
 }
 
 /**
- * True when AI can run:
- * - inside Capacitor, ONLY when the user has saved their own key in Settings
- * - on the web/dev preview, either via the user's key (direct) or via the server route
+ * The /api/ai/json server route only exists on the dev server or on an explicitly
+ * configured backend (VITE_API_BASE). The installed Android app and the static web
+ * build never use it.
  */
-export function hasAnyAiKey(): boolean {
-  if (hasSavedAiKey()) return true;
+export function isServerAiRouteAllowed(): boolean {
   if (isCapacitorNative()) return false;
-  return true;
+  return Boolean(API_BASE) || Boolean(import.meta.env.DEV);
+}
+
+/** True when an AI request can be attempted: a saved user key, or an allowed server route. */
+export function hasAnyAiKey(): boolean {
+  return hasSavedAiKey() || isServerAiRouteAllowed();
 }
 
 const MODEL_STORAGE = 'hisab_smart_add_gemini_model';
@@ -519,11 +663,12 @@ export async function callAiJson(
   elapsedMs: number;
 }> {
   const startedAt = Date.now();
+  await hydrateAiKeys();
   const isNative = isCapacitorNative();
   const userKey = getAiKey('gemini').trim();
   const configuredModel = getGeminiModel();
 
-  if (isNative || userKey) {
+  if (isNative || userKey || !isServerAiRouteAllowed()) {
     if (!userKey) {
       throw attachAiMeta(
         new Error('No API key set — add your Gemini API key in Settings'),
@@ -595,11 +740,13 @@ export async function testAiConnection(): Promise<{
   autoSwitchedFrom?: string;
   elapsedMs: number;
   message: string;
+  reason: string;
 }> {
   const startedAt = Date.now();
+  await hydrateAiKeys();
   const initialModel = getGeminiModel();
   const initialPath: AiConnectionPath =
-    isCapacitorNative() || hasSavedAiKey() ? 'direct' : 'server';
+    isCapacitorNative() || hasSavedAiKey() || !isServerAiRouteAllowed() ? 'direct' : 'server';
 
   try {
     const { provider, path, model, autoSwitchedFrom, elapsedMs } = await callAiJson(
@@ -619,17 +766,23 @@ export async function testAiConnection(): Promise<{
       autoSwitchedFrom,
       elapsedMs,
       message: `Gemini · ${path} · ${model} · ${Math.round(elapsedMs)}ms${switchNote}`,
+      reason: `OK${switchNote}`,
     };
   } catch (err: unknown) {
     const elapsedMs = Date.now() - startedAt;
     const usedPath = (err as { aiPath?: AiConnectionPath })?.aiPath || initialPath;
     const usedModel = (err as { aiModel?: string })?.aiModel || initialModel;
+    const reason = classifyAiError(err);
     return {
       ok: false,
       path: usedPath,
       model: usedModel,
       elapsedMs,
-      message: `${classifyAiError(err)} · path: ${usedPath} · model: ${usedModel} · ${Math.round(elapsedMs)}ms`,
+      message: `${reason} · path: ${usedPath} · model: ${usedModel} · ${Math.round(elapsedMs)}ms`,
+      reason,
     };
   }
 }
+
+// Load saved keys (Preferences on the installed app, localStorage on web) as early as possible.
+void hydrateAiKeys();

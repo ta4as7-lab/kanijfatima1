@@ -12,6 +12,7 @@
     "@capacitor/clipboard",
     "@capacitor/filesystem",
     "@capacitor/local-notifications",
+    "@capacitor/preferences",
     "@capacitor/share"
   ]
 }
