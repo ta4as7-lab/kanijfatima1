@@ -28,6 +28,7 @@ import {
   Share2,
   Shield,
   ShieldCheck,
+  Smile,
   Sparkles,
   Sun,
   Trash2,
@@ -95,6 +96,7 @@ import {
   sendTestNotification,
 } from '../utils/notifications';
 import { CategoryIcon } from './CategoryIcon';
+import { EmojiCheckSheet } from './EmojiCheckSheet';
 import { PWAInstallButton } from './PWAComponents';
 import { computeTrashSizeBytes, TRASH_SIZE_WARNING_BYTES } from '../utils/trash';
 
@@ -318,6 +320,7 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
 
   // Smart Add AI model settings & server connection test state
   const [aiModelDraft, setAiModelDraft] = useState<string>(() => getGeminiModel());
+  const [showEmojiCheck, setShowEmojiCheck] = useState(false);
   const [aiTesting, setAiTesting] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{
     ok: boolean;
@@ -2663,6 +2666,28 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
             )}
           </div>
 
+          {/* Emoji check (offline category emoji diagnostics) */}
+          <button
+            type="button"
+            onClick={() => setShowEmojiCheck(true)}
+            className="w-full p-3.5 rounded-[18px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] flex items-center justify-between gap-2 text-left hover:border-[#E2136E]/40 transition-colors"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Smile className="w-5 h-5 shrink-0 text-[#E2136E] dark:text-[#FF4D94]" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5]">
+                  {isEn ? 'Emoji check' : 'ইমোজি চেক'}
+                </p>
+                <p className="text-xs text-[#7A8190] dark:text-slate-400">
+                  {isEn
+                    ? 'Inspect category emojis and fallback rendering offline'
+                    : 'সব ক্যাটাগরির ইমোজি ও ফলব্যাক অফলাইনে দেখুন'}
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-[#7A8190] shrink-0" />
+          </button>
+
           {/* Report Link Configuration (রিপোর্ট লিংক) */}
           <form
             onSubmit={handleSaveReportUrl}
@@ -3180,6 +3205,14 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
             )}
           </div>
       </div>
+
+      <EmojiCheckSheet
+        isOpen={showEmojiCheck}
+        onClose={() => setShowEmojiCheck(false)}
+        data={data}
+        lang={lang}
+        onNotify={onNotify}
+      />
     </div>
   );
 };
