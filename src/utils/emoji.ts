@@ -5,9 +5,11 @@ import {
   ErrandCategory,
 } from '../types';
 import {
+  BUILTIN_SUBCATEGORIES,
   getCategoryDef,
   getParentCategoryDef,
   getSubCategoryDef,
+  PARENT_CATEGORIES,
   resolveTwoLevelCategory,
 } from './categories';
 import { isErrandCategoryLinkedToDaily } from './errandCategorySync';
@@ -198,6 +200,16 @@ export const EMOJI_PICKER_OPTIONS: string[] = [
   '💵', '💳', '🐷', '📦', '🚕', '🚨', '🌸', '⭐',
 ];
 
+export const BUILT_IN_EMOJIS: Set<string> = new Set(
+  [
+    ...Object.values(CATEGORY_EMOJI_MAP),
+    ...Object.values(GROUP_EMOJI_MAP),
+    ...Object.values(ACCOUNT_EMOJI_MAP),
+    ...PARENT_CATEGORIES.map((p) => p.emoji),
+    ...BUILTIN_SUBCATEGORIES.map((s) => s.emoji),
+  ].filter((e): e is string => Boolean(e))
+);
+
 const supportCache = new Map<string, boolean>();
 let missingGlyphSignature: Uint8ClampedArray | null = null;
 let measureCanvas: HTMLCanvasElement | null = null;
@@ -224,6 +236,8 @@ function getMissingSignature(ctx: CanvasRenderingContext2D): Uint8ClampedArray {
 
 export function isEmojiSupported(emoji: string): boolean {
   if (!emoji) return false;
+  if (BUILT_IN_EMOJIS.has(emoji)) return true;
+
   const cached = supportCache.get(emoji);
   if (cached !== undefined) return cached;
 
