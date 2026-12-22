@@ -30,6 +30,7 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
   const [usedModel, setUsedModel] = useState('');
   const [aiError, setAiError] = useState(false);
   const [aiErrorMessage, setAiErrorMessage] = useState('');
+  const [aiMissingKey, setAiMissingKey] = useState(false);
   const [aiImproving, setAiImproving] = useState(false);
   const parseSeqRef = useRef(0);
   const editedIndicesRef = useRef<Set<number>>(new Set());
@@ -43,6 +44,7 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
     removedIndicesRef.current = new Set();
     setAiError(false);
     setAiErrorMessage('');
+    setAiMissingKey(false);
     setUsedAi(false);
     setUsedModel('');
 
@@ -55,6 +57,7 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
     } else if (!shouldRunAi) {
       setLoading(false);
       setAiImproving(false);
+      setAiMissingKey(true);
       onNotify?.(
         isEn
           ? 'No items found. Example: alu 2 kg, dim 1 dozen'
@@ -67,6 +70,7 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
 
     if (!shouldRunAi) {
       setAiImproving(false);
+      setAiMissingKey(true);
       return;
     }
 
@@ -99,8 +103,17 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
           setUsedModel(getLastAiModel());
         }
       } else if (res.aiError) {
-        setAiError(true);
-        setAiErrorMessage(res.aiErrorMessage || '');
+        const msg = res.aiErrorMessage || '';
+        if (
+          /VITE_API_BASE|Server returned HTML|Server endpoint not configured|Server route not available|Server endpoint not reachable|No AI key/i.test(
+            msg
+          )
+        ) {
+          setAiMissingKey(true);
+        } else {
+          setAiError(true);
+          setAiErrorMessage(msg);
+        }
       } else if (!local.length) {
         onNotify?.(
           isEn
@@ -198,11 +211,22 @@ export const BazarSmartAddBar: React.FC<BazarSmartAddBarProps> = ({
             </button>
           </div>
 
-          {aiError && (
+          {aiMissingKey && (
             <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               {isEn
-                ? 'Add an AI key in Settings to improve detection'
-                : 'সেটিংসে AI কী যোগ করলে শনাক্তকরণ আরও ভালো হবে'}
+                ? 'AI server is unavailable right now — using offline detection'
+                : 'AI সার্ভার এখন পাওয়া যাচ্ছে না — অফলাইন শনাক্তকরণ চলছে'}
+            </p>
+          )}
+          {!aiMissingKey && aiError && (
+            <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400 break-words">
+              {aiErrorMessage
+                ? isEn
+                  ? `AI check failed: ${aiErrorMessage}`
+                  : `AI যাচাই ব্যর্থ: ${aiErrorMessage}`
+                : isEn
+                  ? 'AI check failed'
+                  : 'AI যাচাই ব্যর্থ'}
             </p>
           )}
 

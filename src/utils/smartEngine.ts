@@ -3,7 +3,6 @@ import { getTodayISO, toEnglishDigits } from './bengali';
 import {
   callAiJson,
   classifyAiError,
-  getUserGeminiKey,
   hasAnyAiKey,
 } from './aiClient';
 import {
@@ -948,7 +947,7 @@ export async function resolveUnknownItemsWithAi(
     return { items: updated, usedAi: true };
   } catch (err: unknown) {
     const classified = classifyAiError(err);
-    if (!getUserGeminiKey() && isServerUnavailableMsg(classified)) {
+    if (isServerUnavailableMsg(classified)) {
       return { items: offlineItems, usedAi: false, aiSkippedReason: 'no-key' };
     }
     return {

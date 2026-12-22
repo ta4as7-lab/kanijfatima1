@@ -179,6 +179,7 @@ import { ReportKind, ReportImageModal } from './components/ReportImageModal';
 import { ReportPdfModal } from './components/ReportPdfModal';
 import { SavedFilesModal } from './components/SavedFilesModal';
 import { SmartEntryBar } from './components/SmartEntryBar';
+import { bootstrapFromHistory, learnFromExpense } from './utils/offlineLearn';
 import { shareFile } from './utils/exports';
 import {
   emitExternalBackupShared,
@@ -490,6 +491,13 @@ export default function App() {
       active = false;
     };
   }, [isBrandNew]);
+
+  // Bootstrap offline Smart Entry learning store once from existing expense history
+  useEffect(() => {
+    if (data.expenses.length > 0) {
+      bootstrapFromHistory(data.expenses);
+    }
+  }, [data.expenses]);
 
   // Seed errand categories/templates if missing and purge expired trash items
   useEffect(() => {
@@ -2332,6 +2340,7 @@ export default function App() {
       dueDate?: string;
       creditPaymentAccount?: CashOrReserveAccountId;
       creditImmediatePaidAmount?: number;
+      learnWeight?: number;
     }
   ) => {
     if (entry.paymentSplit && entry.paymentSplit.length > 0) {
@@ -2562,6 +2571,30 @@ export default function App() {
           },
         };
       });
+      const splitPrevExp = editId
+        ? dataRef.current.expenses.find((e) => e.id === editId)
+        : undefined;
+      const splitResolvedPair = resolveTwoLevelCategory(
+        entry.category,
+        entry.subCategory,
+        dataRef.current.customCategories,
+        dataRef.current.customParentCategories
+      );
+      const splitNoteClean = entry.note.trim();
+      const splitEditChangedCat = Boolean(
+        splitPrevExp &&
+          (splitPrevExp.category !== splitResolvedPair.category ||
+            (splitPrevExp.subCategory || 'general') !==
+              splitResolvedPair.subCategory)
+      );
+      if (splitNoteClean && splitResolvedPair.category) {
+        learnFromExpense(
+          splitNoteClean,
+          splitResolvedPair.category,
+          splitResolvedPair.subCategory || 'general',
+          options?.learnWeight ?? (splitEditChangedCat ? 3 : 1)
+        );
+      }
       notify(
         editId
           ? isEn
@@ -2842,6 +2875,28 @@ export default function App() {
       return;
     }
 
+    const prevExpForLearn = editId
+      ? dataRef.current.expenses.find((e) => e.id === editId)
+      : undefined;
+    const resolvedPairForLearn = resolveTwoLevelCategory(
+      entry.category,
+      entry.subCategory,
+      dataRef.current.customCategories,
+      dataRef.current.customParentCategories
+    );
+    const cleanNoteForLearn = entry.note.trim();
+    const isDebtLinkedForLearn = Boolean(
+      prevExpForLearn?.linkedDebtTxId ||
+        prevExpForLearn?.linkedDebtSettlementId ||
+        prevExpForLearn?.isStoreCreditPayment
+    );
+    const editChangedCatForLearn = Boolean(
+      prevExpForLearn &&
+        (prevExpForLearn.category !== resolvedPairForLearn.category ||
+          (prevExpForLearn.subCategory || 'general') !==
+            resolvedPairForLearn.subCategory)
+    );
+
     updateData((prev) => {
       const now = Date.now();
       const expId = editId || generateId();
@@ -3102,6 +3157,18 @@ export default function App() {
         },
       };
     });
+    if (
+      cleanNoteForLearn &&
+      resolvedPairForLearn.category &&
+      !isDebtLinkedForLearn
+    ) {
+      learnFromExpense(
+        cleanNoteForLearn,
+        resolvedPairForLearn.category,
+        resolvedPairForLearn.subCategory || 'general',
+        options?.learnWeight ?? (editChangedCatForLearn ? 3 : 1)
+      );
+    }
     notify(
       editId
         ? isEn
@@ -9151,6 +9218,7 @@ export default function App() {
                 customCategories={data.customCategories}
                 customParentCategories={data.customParentCategories}
                 categoryOverrides={data.categoryOverrides}
+                bazarCatalog={resolveBazarCatalog(data.bazarCustomNodes, true)}
                 onCreateCustomCategory={handleCreateCustomCategory}
                 onSave={(entry, editId, options) => handleSaveExpense(entry, editId, options)}
                 onNotify={notify}

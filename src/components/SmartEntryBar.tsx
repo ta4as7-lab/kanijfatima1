@@ -1,9 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
-  Loader2,
-  RotateCcw,
+  ChevronRight,
   Send,
   Sparkles,
   X,
@@ -18,28 +17,28 @@ import {
   ExpensePaymentSource,
   Language,
 } from '../types';
-import { PARENT_CATEGORIES, getParentCategoryDef } from '../utils/categories';
+import { ResolvedBazarCatalog } from '../utils/bazarCatalog';
 import { formatDigits, formatTaka, toEnglishDigits } from '../utils/bengali';
-import { learnMapping } from '../utils/smartAdd';
+import { getTwoLevelCategoryDisplay } from '../utils/categories';
 import {
-  SmartEngineContext,
-  SmartItem,
-  isSmartItemUnknown,
-  parseSmartItemsOffline,
-  resolveUnknownItemsWithAi,
-} from '../utils/smartEngine';
+  CategorySuggestion,
+  DetectedItem,
+  detectEntries,
+  isDictionaryWord,
+  OfflineDetectContext,
+} from '../utils/offlineDetect';
 import {
-  classifyAiError,
-  getUserGeminiKey,
-  hasAnyAiKey,
-} from '../utils/aiClient';
-import { useOnlineStatus } from '../hooks/useOnlineStatus';
+  learnAlias,
+  learnFromExpense,
+  normalizeLearnText,
+} from '../utils/offlineLearn';
 import { CategoryPicker } from './CategoryPicker';
 
-interface SmartEntrySaveOptions {
+export interface SmartEntrySaveOptions {
   storeId?: string;
   storeName?: string;
   dueDate?: string;
+  learnWeight?: number;
 }
 
 interface SmartEntryBarProps {
@@ -49,7 +48,8 @@ interface SmartEntryBarProps {
   customCategories: CustomCategory[];
   customParentCategories: CustomParentCategory[];
   categoryOverrides: Record<string, CategoryOverride>;
-  onCreateCustomCategory: (input: {
+  bazarCatalog: ResolvedBazarCatalog;
+  onCreateCustomCategory?: (input: {
     nameBn: string;
     nameEn: string;
     groupId: CategoryGroupId;
@@ -66,7 +66,11 @@ interface SmartEntryBarProps {
   onNotify: (msg: string) => void;
 }
 
-const BUILTIN_PARENT_IDS = new Set(PARENT_CATEGORIES.map((p) => p.id));
+interface PreviewRow extends DetectedItem {
+  initialSelected: { parentId: string; subId: string };
+  initialNote: string;
+  categoryChanged: boolean;
+}
 
 const ACCOUNT_OPTIONS: Array<{ id: CashAccountId; en: string; bn: string }> = [
   { id: 'cash', en: 'Hand Cash', bn: 'হ্যান্ড ক্যাশ' },
@@ -74,14 +78,14 @@ const ACCOUNT_OPTIONS: Array<{ id: CashAccountId; en: string; bn: string }> = [
   { id: 'bank', en: 'Bank', bn: 'ব্যাংক' },
 ];
 
-const shortAiReason = (raw: string): string => {
-  const cleaned = raw.replace(/^gemini:\s*/i, '').trim();
-  const primary = cleaned.split(' · ')[0]?.trim() || cleaned;
-  if (/VITE_API_BASE|Server returned HTML|Server endpoint not configured/i.test(primary)) {
-    return 'AI service is unavailable in this app';
-  }
-  return (primary || 'AI request failed').slice(0, 100);
-};
+function toPreviewRow(d: DetectedItem): PreviewRow {
+  return {
+    ...d,
+    initialSelected: { ...d.selected },
+    initialNote: d.note,
+    categoryChanged: false,
+  };
+}
 
 export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
   lang,
@@ -90,364 +94,251 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
   customCategories,
   customParentCategories,
   categoryOverrides,
+  bazarCatalog,
   onCreateCustomCategory,
   onSave,
   onNotify,
 }) => {
   const isEn = lang === 'en';
-  const isOnline = useOnlineStatus();
 
   const [text, setText] = useState('');
-  const [items, setItems] = useState<SmartItem[] | null>(null);
-  const [pendingAiKeys, setPendingAiKeys] = useState<Set<string>>(() => new Set());
-  const [aiSkippedReason, setAiSkippedReason] = useState<'no-key' | 'error' | 'offline' | null>(null);
-  const [rowAiErrors, setRowAiErrors] = useState<Record<string, string>>({});
-  const [saving, setSaving] = useState(false);
+  const [rows, setRows] = useState<PreviewRow[] | null>(null);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
 
-  const seqRef = useRef(0);
   const savingRef = useRef(false);
-  const editedKeysRef = useRef<Set<string>>(new Set());
-  const removedKeysRef = useRef<Set<string>>(new Set());
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSubmittedTextRef = useRef<string>('');
+  const pickerHostRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  const ctx = useMemo<OfflineDetectContext>(
+    () => ({
+      expenses,
+      customCategories,
+      customParentCategories,
+      categoryOverrides,
+      bazarCatalog,
+      lastUsedAccount: defaultAccount,
+      lang,
+    }),
+    [
+      expenses,
+      customCategories,
+      customParentCategories,
+      categoryOverrides,
+      bazarCatalog,
+      defaultAccount,
+      lang,
+    ]
+  );
+
+  const ctxRef = useRef<OfflineDetectContext>(ctx);
+  ctxRef.current = ctx;
+
+  // Live 150ms debounced detection while typing
+  useEffect(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+
+    const trimmed = text.trim();
+    if (!trimmed) {
+      lastSubmittedTextRef.current = '';
+      setRows(null);
+      setRowErrors({});
+      return;
+    }
+
+    // Avoid re-running if already synchronously detected via Enter/Send for exact same text
+    if (lastSubmittedTextRef.current === trimmed) {
+      return;
+    }
+
+    debounceTimerRef.current = setTimeout(() => {
+      const detected = detectEntries(trimmed, ctxRef.current);
+      if (detected.length > 0) {
+        setRows(detected.map(toPreviewRow));
+        setRowErrors({});
+      } else {
+        setRows(null);
+        setRowErrors({});
+      }
+    }, 150);
+
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [text]);
+
+  const validRowCount = useMemo(() => {
+    if (!rows) return 0;
+    return rows.filter(
+      (r) => r.amount !== null && Number.isFinite(r.amount) && r.amount > 0
+    ).length;
+  }, [rows]);
 
   const missingAmountCount = useMemo(() => {
-    if (!items) return 0;
-    return items.filter((it) => !Number.isFinite(it.amount) || it.amount <= 0).length;
-  }, [items]);
+    if (!rows) return 0;
+    return rows.filter(
+      (r) => r.amount === null || !Number.isFinite(r.amount) || r.amount <= 0
+    ).length;
+  }, [rows]);
 
   const totalAmount = useMemo(() => {
-    if (!items) return 0;
-    return items.reduce(
-      (sum, it) => sum + (Number.isFinite(it.amount) && it.amount > 0 ? it.amount : 0),
+    if (!rows) return 0;
+    return rows.reduce(
+      (sum, r) =>
+        sum +
+        (r.amount !== null && Number.isFinite(r.amount) && r.amount > 0
+          ? r.amount
+          : 0),
       0
     );
-  }, [items]);
+  }, [rows]);
 
-  const buildCtx = (): SmartEngineContext => ({
-    customCategories,
-    customParents: customParentCategories,
-    expenses,
-    defaultAccount,
-    categoryOverrides,
-  });
+  const handleSubmitImmediate = () => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const trimmed = text.trim();
+    if (!trimmed) return;
 
-  const handleSubmit = async () => {
-    const raw = text.trim();
-    if (!raw) return;
-
-    const seq = ++seqRef.current;
-    editedKeysRef.current = new Set();
-    removedKeysRef.current = new Set();
-    setAiSkippedReason(null);
-    setRowAiErrors({});
-    setPendingAiKeys(new Set());
-    setRowErrors({});
-
-    const ctx = buildCtx();
-
-    // Step A: Instant offline parsing
-    const offline = parseSmartItemsOffline(raw, ctx);
-    if (offline.length === 0) {
-      setItems(null);
+    lastSubmittedTextRef.current = trimmed;
+    const detected = detectEntries(trimmed, ctx);
+    if (detected.length === 0) {
+      setRows(null);
       onNotify(
         isEn
-          ? 'Nothing detected. Example: rice 600, rickshaw 40'
-          : 'কিছু শনাক্ত হয়নি। উদাহরণ: চাল ৬০০, রিকশা ৪০'
+          ? 'Nothing detected. Example: cofi 30, ruti 20'
+          : 'কিছু শনাক্ত হয়নি। উদাহরণ: cofi 30, ruti 20'
       );
       return;
     }
-
-    setItems(offline);
-
-    // Step B: Identify unknown items only (known items never trigger network calls)
-    const unknown = offline.filter(isSmartItemUnknown);
-    if (unknown.length === 0) {
-      return;
-    }
-
-    // If offline, skip Step C silently (no error, no key hint, no spinner)
-    if (!isOnline) {
-      setAiSkippedReason('offline');
-      return;
-    }
-
-    if (!hasAnyAiKey()) {
-      setAiSkippedReason('no-key');
-      return;
-    }
-
-    const unknownKeySet = new Set(unknown.map((u) => u.key));
-    setPendingAiKeys(unknownKeySet);
-
-    // Step C: One batched online server AI check for unknown items only
-    try {
-      const res = await resolveUnknownItemsWithAi(offline, ctx, { isOnline });
-      if (seq !== seqRef.current) return;
-
-      if (res.aiSkippedReason === 'offline') {
-        setAiSkippedReason('offline');
-        return;
-      }
-
-      if (res.aiSkippedReason === 'no-key') {
-        setAiSkippedReason('no-key');
-        return;
-      }
-
-      if (res.aiSkippedReason === 'error') {
-        const reason = shortAiReason(
-          res.aiError || classifyAiError(new Error('AI request failed'))
-        );
-        setAiSkippedReason('error');
-        setRowAiErrors(() => {
-          const next: Record<string, string> = {};
-          unknownKeySet.forEach((k) => {
-            if (!editedKeysRef.current.has(k) && !removedKeysRef.current.has(k)) {
-              next[k] = reason;
-            }
-          });
-          return next;
-        });
-        return;
-      }
-
-      if (res.usedAi) {
-        setAiSkippedReason(null);
-        const byKey = new Map(res.items.map((it) => [it.key, it]));
-        setItems((prev) => {
-          if (!prev) return prev;
-          return prev.map((cur) => {
-            if (
-              !unknownKeySet.has(cur.key) ||
-              editedKeysRef.current.has(cur.key) ||
-              removedKeysRef.current.has(cur.key)
-            ) {
-              return cur;
-            }
-            const updated = byKey.get(cur.key);
-            if (!updated || updated.source !== 'ai') return cur;
-            // Never allow AI to override amount, date, or account
-            return {
-              ...updated,
-              amount: cur.amount,
-              date: cur.date,
-              account: cur.account,
-              missingAmount: cur.missingAmount,
-            };
-          });
-        });
-      }
-    } catch (err: unknown) {
-      if (seq !== seqRef.current) return;
-      const classified = classifyAiError(err);
-      if (
-        !getUserGeminiKey() &&
-        /VITE_API_BASE|Server returned HTML|Server endpoint not configured|Server route not available|Server endpoint not reachable/i.test(
-          classified
-        )
-      ) {
-        setAiSkippedReason('no-key');
-        return;
-      }
-      const reason = shortAiReason(classified);
-      setAiSkippedReason('error');
-      setRowAiErrors(() => {
-        const next: Record<string, string> = {};
-        unknownKeySet.forEach((k) => {
-          if (!editedKeysRef.current.has(k) && !removedKeysRef.current.has(k)) {
-            next[k] = reason;
-          }
-        });
-        return next;
-      });
-    } finally {
-      if (seq === seqRef.current) {
-        setPendingAiKeys(new Set());
-      }
-    }
+    setRows(detected.map(toPreviewRow));
+    setRowErrors({});
   };
 
-  const handleRetryRow = async (key: string) => {
-    const target = items?.find((it) => it.key === key);
-    if (!target || pendingAiKeys.has(key)) return;
-
-    const batchSeq = seqRef.current;
-    if (!isOnline) {
-      setAiSkippedReason('offline');
-      setRowAiErrors((prev) => {
-        if (!prev[key]) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
-      return;
-    }
-
-    if (!hasAnyAiKey()) {
-      setAiSkippedReason('no-key');
-      setRowAiErrors((prev) => {
-        if (!prev[key]) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
-      return;
-    }
-
-    setRowAiErrors((prev) => {
-      if (!prev[key]) return prev;
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-    setPendingAiKeys((prev) => {
-      const next = new Set(prev);
-      next.add(key);
-      return next;
-    });
-
-    try {
-      const ctx = buildCtx();
-      const res = await resolveUnknownItemsWithAi([target], ctx, { isOnline });
-      if (batchSeq !== seqRef.current || removedKeysRef.current.has(key)) return;
-
-      if (res.aiSkippedReason === 'offline') {
-        setAiSkippedReason('offline');
-        return;
-      }
-
-      if (res.aiSkippedReason === 'no-key') {
-        setAiSkippedReason('no-key');
-        return;
-      }
-
-      if (res.aiSkippedReason === 'error') {
-        const reason = shortAiReason(
-          res.aiError || classifyAiError(new Error('AI request failed'))
-        );
-        setAiSkippedReason('error');
-        setRowAiErrors((prev) => ({ ...prev, [key]: reason }));
-        return;
-      }
-
-      if (res.usedAi) {
-        const updated = res.items.find((it) => it.key === key);
-        if (updated && updated.source === 'ai') {
-          setItems((prev) =>
-            prev
-              ? prev.map((cur) =>
-                  cur.key === key && !removedKeysRef.current.has(key)
-                    ? {
-                        ...updated,
-                        amount: cur.amount,
-                        date: cur.date,
-                        account: cur.account,
-                        missingAmount: cur.missingAmount,
-                      }
-                    : cur
-                )
-              : prev
-          );
-          setRowAiErrors((prev) => {
-            if (!prev[key]) return prev;
-            const next = { ...prev };
-            delete next[key];
-            return next;
-          });
-        }
-      }
-    } catch (err: unknown) {
-      if (batchSeq !== seqRef.current || removedKeysRef.current.has(key)) return;
-      const classified = classifyAiError(err);
-      if (
-        !getUserGeminiKey() &&
-        /VITE_API_BASE|Server returned HTML|Server endpoint not configured|Server route not available|Server endpoint not reachable/i.test(
-          classified
-        )
-      ) {
-        setAiSkippedReason('no-key');
-        return;
-      }
-      const reason = shortAiReason(classified);
-      setAiSkippedReason('error');
-      setRowAiErrors((prev) => ({ ...prev, [key]: reason }));
-    } finally {
-      if (batchSeq === seqRef.current) {
-        setPendingAiKeys((prev) => {
-          if (!prev.has(key)) return prev;
-          const next = new Set(prev);
-          next.delete(key);
-          return next;
-        });
-      }
-    }
-  };
-
-  const patchItem = (key: string, patch: Partial<SmartItem>) => {
-    editedKeysRef.current.add(key);
-    setItems((prev) =>
-      prev ? prev.map((it) => (it.key === key ? { ...it, ...patch } : it)) : prev
+  const patchRow = (key: string, updater: (cur: PreviewRow) => PreviewRow) => {
+    setRows((prev) =>
+      prev ? prev.map((r) => (r.key === key ? updater(r) : r)) : prev
     );
-    if (patch.parentId !== undefined || patch.subId !== undefined) {
-      setRowAiErrors((prev) => {
-        if (!prev[key]) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
-    }
-    if (patch.amount !== undefined && Number.isFinite(patch.amount) && patch.amount > 0) {
-      setRowErrors((prev) => {
-        if (!prev[key]) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
-    }
   };
 
-  const removeItem = (key: string) => {
-    removedKeysRef.current.add(key);
-    setPendingAiKeys((prev) => {
-      if (!prev.has(key)) return prev;
-      const next = new Set(prev);
-      next.delete(key);
-      return next;
+  const selectCategoryForRow = (
+    key: string,
+    parentId: string,
+    subId: string
+  ) => {
+    patchRow(key, (cur) => {
+      const cleanSub = subId || 'general';
+      const changed =
+        parentId !== cur.initialSelected.parentId ||
+        cleanSub !== cur.initialSelected.subId;
+
+      const existsInSuggestions = cur.suggestions.some(
+        (s) => s.parentId === parentId && s.subId === cleanSub
+      );
+      let nextSuggestions: CategorySuggestion[] = cur.suggestions;
+      if (!existsInSuggestions) {
+        const picked: CategorySuggestion = {
+          parentId,
+          subId: cleanSub,
+          score: 100,
+          reason: 'learned',
+        };
+        nextSuggestions = [picked, ...cur.suggestions.slice(0, 2)];
+      }
+
+      return {
+        ...cur,
+        selected: { parentId, subId: cleanSub },
+        suggestions: nextSuggestions,
+        categoryChanged: changed,
+      };
     });
-    setRowAiErrors((prev) => {
+  };
+
+  const removeRow = (key: string) => {
+    setRowErrors((prev) => {
       if (!prev[key]) return prev;
       const next = { ...prev };
       delete next[key];
       return next;
     });
-    setItems((prev) => {
+    setRows((prev) => {
       if (!prev) return null;
-      const next = prev.filter((it) => it.key !== key);
+      const next = prev.filter((r) => r.key !== key);
       return next.length > 0 ? next : null;
     });
   };
 
   const handleCancel = () => {
-    seqRef.current += 1;
-    setItems(null);
-    setPendingAiKeys(new Set());
-    setAiSkippedReason(null);
-    setRowAiErrors({});
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    lastSubmittedTextRef.current = '';
+    setText('');
+    setRows(null);
     setRowErrors({});
   };
 
-  const handleSaveAll = async () => {
-    if (!items || items.length === 0 || savingRef.current) return;
+  const learnEditedNoteAliases = (row: PreviewRow, finalNote: string) => {
+    const sourceText = row.originalText || row.initialNote;
+    if (!sourceText || finalNote === row.initialNote) return;
 
-    // Block save if any row is missing a valid positive amount
-    const errors: Record<string, string> = {};
-    for (const it of items) {
-      if (!Number.isFinite(it.amount) || it.amount <= 0) {
-        errors[it.key] = isEn ? 'Enter amount' : 'টাকার পরিমাণ লিখুন';
+    const oldWords = normalizeLearnText(sourceText).split(/\s+/).filter(Boolean);
+    const newWords = normalizeLearnText(finalNote).split(/\s+/).filter(Boolean);
+
+    if (oldWords.length === newWords.length) {
+      for (let i = 0; i < newWords.length; i++) {
+        const oldW = oldWords[i];
+        const newW = newWords[i];
+        if (
+          oldW &&
+          newW &&
+          oldW !== newW &&
+          oldW.length >= 3 &&
+          isDictionaryWord(newW, ctx)
+        ) {
+          learnAlias(oldW, newW);
+        }
+      }
+      return;
+    }
+
+    if (oldWords.length === 1 && newWords.length === 1) {
+      const oldW = oldWords[0];
+      const newW = newWords[0];
+      if (oldW !== newW && oldW.length >= 3 && isDictionaryWord(newW, ctx)) {
+        learnAlias(oldW, newW);
       }
     }
-    if (Object.keys(errors).length > 0) {
-      setRowErrors(errors);
+  };
+
+  const handleSaveAll = async () => {
+    if (!rows || rows.length === 0 || savingRef.current) return;
+
+    const missingErrors: Record<string, string> = {};
+    const validRows: PreviewRow[] = [];
+    const blockedRows: PreviewRow[] = [];
+
+    for (const r of rows) {
+      if (r.amount === null || !Number.isFinite(r.amount) || r.amount <= 0) {
+        missingErrors[r.key] = isEn ? 'Enter amount' : 'টাকার পরিমাণ লিখুন';
+        blockedRows.push(r);
+      } else {
+        validRows.push(r);
+      }
+    }
+
+    if (validRows.length === 0) {
+      setRowErrors(missingErrors);
       onNotify(
         isEn
           ? 'Please enter an amount for highlighted items'
@@ -458,75 +349,59 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
 
     savingRef.current = true;
     setSaving(true);
-    const createdCatCache = new Map<string, string>();
     let savedCount = 0;
 
     try {
-      for (const it of items) {
-        let subId = it.subId || 'general';
-        if (it.isNew) {
-          const nameBn = it.newNameBn.trim() || it.newNameEn.trim();
-          const nameEn = it.newNameEn.trim() || nameBn;
-          if (nameBn || nameEn) {
-            const cacheKey = `${it.parentId}::${nameEn.toLowerCase()}`;
-            const cached = createdCatCache.get(cacheKey);
-            if (cached) {
-              subId = cached;
-            } else {
-              subId = onCreateCustomCategory({
-                nameBn,
-                nameEn,
-                groupId: (BUILTIN_PARENT_IDS.has(it.parentId)
-                  ? it.parentId
-                  : 'others') as CategoryGroupId,
-                parentId: it.parentId,
-                emoji: it.newEmoji || undefined,
-              });
-              createdCatCache.set(cacheKey, subId);
-            }
-          }
-        }
+      for (const r of validRows) {
+        const amt = Math.round((r.amount as number) * 100) / 100;
+        const finalNote = r.note.trim();
+        const catId = r.selected.parentId || 'others';
+        const subId = r.selected.subId || 'general';
+        const weight = r.categoryChanged ? 3 : 1;
 
-        const finalNote = it.note.trim();
         await Promise.resolve(
-          onSave({
-            amount: Math.round(it.amount * 100) / 100,
-            category: it.parentId,
-            subCategory: subId || 'general',
-            account: it.account,
-            date: it.date,
-            note: finalNote,
-          })
+          onSave(
+            {
+              amount: amt,
+              category: catId,
+              subCategory: subId,
+              account: r.account,
+              date: r.date,
+              note: finalNote,
+            },
+            undefined,
+            { learnWeight: weight }
+          )
         );
 
-        // Step D: Learn mapping so future entries resolve offline
-        if (finalNote) {
-          learnMapping(finalNote, it.parentId, subId || 'general');
-        }
-        if (it.originalText && it.originalText.trim() !== finalNote) {
-          const cleanOrig = toEnglishDigits(it.originalText)
-            .replace(/\b\d+(?:\.\d+)?\s*(?:ta|ti|pc|pcs|kg|g|gm|l|ltr|ml|dozen|hali|টা|টি|কেজি|গ্রাম|লিটার|পিস|ডজন|হালি)\b/giu, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          if (cleanOrig) {
-            learnMapping(cleanOrig, it.parentId, subId || 'general');
-          }
+        // Learn note aliases & original typed words when corrected/changed
+        learnEditedNoteAliases(r, finalNote);
+        if (r.categoryChanged && r.originalText && r.originalText !== finalNote) {
+          learnFromExpense(r.originalText, catId, subId, 3);
         }
 
         savedCount += 1;
       }
 
-      setText('');
-      setItems(null);
-      setPendingAiKeys(new Set());
-      setAiSkippedReason(null);
-      setRowAiErrors({});
-      setRowErrors({});
-      onNotify(
-        isEn
-          ? `Added ${savedCount} expense${savedCount > 1 ? 's' : ''}`
-          : `${formatDigits(savedCount, lang)}টি খরচ যোগ হয়েছে`
-      );
+      if (blockedRows.length > 0) {
+        setRows(blockedRows);
+        setRowErrors(missingErrors);
+        onNotify(
+          isEn
+            ? `Saved ${savedCount}. Enter amount for remaining item(s).`
+            : `${formatDigits(savedCount, lang)}টি সেভ হয়েছে; বাকিগুলোর টাকার পরিমাণ দিন`
+        );
+      } else {
+        lastSubmittedTextRef.current = '';
+        setText('');
+        setRows(null);
+        setRowErrors({});
+        onNotify(
+          isEn
+            ? `Added ${savedCount} expense${savedCount > 1 ? 's' : ''}`
+            : `${formatDigits(savedCount, lang)}টি খরচ যোগ হয়েছে`
+        );
+      }
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -535,23 +410,24 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
 
   return (
     <div className="mb-3 space-y-2">
-      {/* Compact single-line input bar */}
+      {/* Compact single-line offline Smart Entry bar */}
       <div className="flex items-center gap-1.5 rounded-[18px] bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] px-2.5 py-1 shadow-xs focus-within:border-[#E2136E]/60 transition-colors">
         <Sparkles className="w-4 h-4 text-[#E2136E] dark:text-[#FF4D94] shrink-0 ml-0.5" />
         <input
           type="text"
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            lastSubmittedTextRef.current = '';
+            setText(e.target.value);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
-              void handleSubmit();
+              handleSubmitImmediate();
             }
           }}
           placeholder={
-            isEn
-              ? 'Type: rice 600, rickshaw 40...'
-              : 'লিখুন: চাল ৬০০, রিকশা ৪০...'
+            isEn ? 'Type: cofi 30, ruti 20...' : 'লিখুন: cofi 30, ruti 20...'
           }
           className="flex-1 min-w-0 min-h-[42px] py-1.5 bg-transparent outline-none text-sm text-[#1F2430] dark:text-[#F1EEF5] placeholder:text-slate-400"
           enterKeyHint="send"
@@ -559,7 +435,7 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
         />
         <button
           type="button"
-          onClick={() => void handleSubmit()}
+          onClick={handleSubmitImmediate}
           disabled={!text.trim()}
           aria-label={isEn ? 'Detect entries' : 'শনাক্ত করুন'}
           className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#E2136E] text-white disabled:opacity-40 shrink-0 active:scale-95 transition-transform"
@@ -568,8 +444,8 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
         </button>
       </div>
 
-      {/* Preview cards */}
-      {items && items.length > 0 && (
+      {/* Preview card */}
+      {rows && rows.length > 0 && (
         <div className="rounded-[18px] bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] p-3 space-y-2.5 shadow-sm">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -577,58 +453,48 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
                 {isEn ? 'Check & save' : 'দেখে নিয়ে সেভ করুন'}
               </span>
               <span className="text-[11px] text-[#7A8190] dark:text-slate-400">
-                {formatDigits(items.length, lang)} {isEn ? 'item(s)' : 'টি আইটেম'}
+                {formatDigits(rows.length, lang)}{' '}
+                {isEn ? 'item(s)' : 'টি আইটেম'}
               </span>
             </div>
             <button
               type="button"
               onClick={handleCancel}
-              aria-label={isEn ? 'Cancel' : 'বাতিল'}
+              aria-label={isEn ? 'Close' : 'বন্ধ করুন'}
               className="min-h-[32px] min-w-[32px] -mr-1 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          {aiSkippedReason === 'no-key' && (
-            <p className="text-[11px] font-medium text-[#7A8190] dark:text-slate-400 px-1">
-              {isEn
-                ? 'Add an AI key in Settings to improve detection'
-                : 'আরও ভালো শনাক্তের জন্য সেটিংসে AI কী যোগ করুন'}
-            </p>
-          )}
-
           <div className="space-y-2">
-            {items.map((it) => {
-              const isAiChecking = pendingAiKeys.has(it.key);
-              const rowAiErr =
-                aiSkippedReason === 'error' ? rowAiErrors[it.key] : undefined;
-              const hasMissingAmt = !Number.isFinite(it.amount) || it.amount <= 0;
-              const rowErr = rowErrors[it.key];
-              const parentDef = getParentCategoryDef(
-                it.parentId,
-                customParentCategories,
-                categoryOverrides
-              );
-              const parentLabel = isEn
-                ? parentDef.nameEn || parentDef.nameBn
-                : parentDef.nameBn || parentDef.nameEn;
+            {rows.map((row) => {
+              const hasMissingAmt =
+                row.amount === null ||
+                !Number.isFinite(row.amount) ||
+                row.amount <= 0;
+              const rowErr = rowErrors[row.key];
 
               return (
                 <div
-                  key={it.key}
+                  key={row.key}
                   className={`rounded-[16px] p-2.5 space-y-2 border transition-colors ${
                     hasMissingAmt || rowErr
                       ? 'bg-amber-50/60 dark:bg-amber-950/20 border-amber-300 dark:border-amber-700/70'
                       : 'bg-[#F8F8FA] dark:bg-[#121018] border-[#ECECF1] dark:border-[#2A2536]'
                   }`}
                 >
-                  {/* Top row: note + amount + remove */}
+                  {/* Top row: editable note + editable amount + remove */}
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
-                      value={it.note}
-                      onChange={(e) => patchItem(it.key, { note: e.target.value })}
+                      value={row.note}
+                      onChange={(e) =>
+                        patchRow(row.key, (cur) => ({
+                          ...cur,
+                          note: e.target.value,
+                        }))
+                      }
                       placeholder={isEn ? 'Item name' : 'খরচের নাম'}
                       className="flex-1 min-w-0 min-h-[38px] px-2.5 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5] outline-none focus:border-[#E2136E]"
                     />
@@ -641,13 +507,27 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
                         inputMode="decimal"
                         min="0"
                         step="any"
-                        value={it.amount > 0 ? String(it.amount) : ''}
+                        value={
+                          row.amount !== null && row.amount > 0
+                            ? String(row.amount)
+                            : ''
+                        }
                         onChange={(e) => {
                           const parsed = Number(toEnglishDigits(e.target.value));
-                          patchItem(it.key, {
-                            amount: Number.isFinite(parsed) && parsed > 0 ? parsed : 0,
-                            missingAmount: !Number.isFinite(parsed) || parsed <= 0,
-                          });
+                          const valid = Number.isFinite(parsed) && parsed > 0;
+                          patchRow(row.key, (cur) => ({
+                            ...cur,
+                            amount: valid ? parsed : null,
+                            missingAmount: !valid,
+                          }));
+                          if (valid) {
+                            setRowErrors((prev) => {
+                              if (!prev[row.key]) return prev;
+                              const next = { ...prev };
+                              delete next[row.key];
+                              return next;
+                            });
+                          }
                         }}
                         placeholder="0"
                         className={`w-full min-h-[38px] pl-6 pr-2 rounded-xl bg-white dark:bg-[#1C1923] border text-sm font-bold text-right tabular-nums text-[#1F2430] dark:text-[#F1EEF5] outline-none focus:border-[#E2136E] ${
@@ -659,7 +539,7 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => removeItem(it.key)}
+                      onClick={() => removeRow(row.key)}
                       aria-label={isEn ? 'Remove item' : 'মুছুন'}
                       className="min-h-[38px] min-w-[34px] flex items-center justify-center rounded-xl text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 shrink-0"
                     >
@@ -667,125 +547,139 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
                     </button>
                   </div>
 
-                  {/* Status badges: AI spinner, AI error + retry, spelling corrected, new sub-category, missing amount */}
-                  {(isAiChecking || rowAiErr || it.corrected || it.isNew || hasMissingAmt || rowErr) && (
+                  {/* Badges row: spelling corrected badge + original grey text, quantity chip, missing amount */}
+                  {(row.corrected ||
+                    row.quantityText ||
+                    hasMissingAmt ||
+                    rowErr) && (
                     <div className="flex flex-wrap items-center gap-1.5 px-0.5">
-                      {isAiChecking && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#E2136E] dark:text-[#FF4D94]">
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                          {isEn ? 'Checking with AI…' : 'AI যাচাই করছে...'}
-                        </span>
-                      )}
-                      {!isAiChecking && rowAiErr && (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                            <AlertCircle className="w-3 h-3 shrink-0" />
-                            <span>
-                              {isEn
-                                ? `AI check failed: ${rowAiErr}`
-                                : `AI যাচাই ব্যর্থ: ${rowAiErr}`}
-                            </span>
+                      {row.corrected && row.originalText && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                          <span>
+                            {isEn ? 'Corrected' : 'ঠিক করা হয়েছে'}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => void handleRetryRow(it.key)}
-                            className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#E2136E]/10 text-[#E2136E] dark:text-[#FF7AB0] hover:bg-[#E2136E]/20 transition-colors"
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            <span>{isEn ? 'Retry' : 'আবার চেষ্টা'}</span>
-                          </button>
-                        </div>
-                      )}
-                      {it.corrected && it.originalText && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
-                          {isEn ? 'Corrected' : 'ঠিক করা হয়েছে'}: {it.originalText}
+                          <span className="text-[#7A8190] dark:text-slate-400 font-normal">
+                            ({row.originalText})
+                          </span>
                         </span>
                       )}
-                      {it.isNew && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#E2136E]/10 text-[#E2136E] dark:text-[#FF7AB0]">
-                          {isEn ? 'New' : 'নতুন'}
+                      {row.quantityText && (
+                        <span className="inline-flex items-center text-[10px] font-semibold px-2 py-0.5 rounded-md bg-[#E2136E]/10 text-[#E2136E] dark:text-[#FF7AB0]">
+                          {row.quantityText}
                         </span>
                       )}
                       {(hasMissingAmt || rowErr) && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
                           <AlertCircle className="w-3 h-3 shrink-0" />
-                          {rowErr || (isEn ? 'Amount missing' : 'টাকার পরিমাণ দিন')}
+                          {rowErr ||
+                            (isEn ? 'Amount missing' : 'টাকার পরিমাণ দিন')}
                         </span>
                       )}
                     </div>
                   )}
 
-                  {/* Category selector (or proposed new sub-category card) */}
-                  {it.isNew ? (
-                    <div className="rounded-xl bg-white dark:bg-[#1C1923] border border-[#E2136E]/30 p-2 space-y-1.5">
-                      <div className="flex items-center gap-1.5 text-xs">
-                        <span>{it.newEmoji || parentDef.emoji || '📦'}</span>
-                        <span className="font-semibold text-[#1F2430] dark:text-[#F1EEF5]">
-                          {parentLabel} ›{' '}
-                        </span>
-                        <input
-                          type="text"
-                          value={isEn ? it.newNameEn : it.newNameBn}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            patchItem(
-                              it.key,
-                              isEn ? { newNameEn: val } : { newNameBn: val }
-                            );
-                          }}
-                          className="flex-1 min-w-0 bg-transparent border-b border-dashed border-[#E2136E]/50 outline-none text-xs font-semibold text-[#E2136E] dark:text-[#FF7AB0]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            patchItem(it.key, {
-                              isNew: false,
-                              subId: 'general',
-                              newNameBn: '',
-                              newNameEn: '',
-                              newEmoji: '',
-                            })
-                          }
-                          className="text-[11px] font-semibold text-[#7A8190] hover:text-[#1F2430] dark:hover:text-white shrink-0"
-                        >
-                          {isEn ? 'Pick existing' : 'পরিবর্তন'}
-                        </button>
-                      </div>
+                  {/* Category suggestions (3 chips) + More (CategoryPicker) */}
+                  <div className="space-y-1">
+                    {row.ambiguous && (
+                      <p className="text-[10px] font-medium text-amber-700 dark:text-amber-300 px-0.5">
+                        {isEn
+                          ? 'Multiple matches found — choose category'
+                          : 'একাধিক মিল পাওয়া গেছে'}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {row.suggestions.slice(0, 3).map((sug) => {
+                        const isSel =
+                          row.selected.parentId === sug.parentId &&
+                          row.selected.subId === sug.subId;
+                        const disp = getTwoLevelCategoryDisplay(
+                          sug.parentId,
+                          sug.subId,
+                          lang,
+                          customCategories,
+                          customParentCategories,
+                          categoryOverrides
+                        );
+                        const label = disp.isGeneral
+                          ? disp.categoryLabel
+                          : `${disp.categoryLabel} › ${disp.subCategoryLabel}`;
+
+                        return (
+                          <button
+                            key={`${sug.parentId}::${sug.subId}`}
+                            type="button"
+                            onClick={() =>
+                              selectCategoryForRow(
+                                row.key,
+                                sug.parentId,
+                                sug.subId
+                              )
+                            }
+                            className={`inline-flex items-center gap-1 min-h-[30px] px-2.5 py-1 rounded-xl text-[11px] font-semibold border transition-colors ${
+                              isSel
+                                ? 'bg-[#E2136E] text-white border-[#E2136E]'
+                                : 'bg-white dark:bg-[#1C1923] text-[#1F2430] dark:text-[#F1EEF5] border-[#ECECF1] dark:border-[#2A2536] hover:border-[#E2136E]/50'
+                            }`}
+                          >
+                            <span>{disp.emoji}</span>
+                            <span className="truncate max-w-[175px]">
+                              {label}
+                            </span>
+                          </button>
+                        );
+                      })}
+
+                      {/* More button opening existing CategoryPicker */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const host = pickerHostRefs.current[row.key];
+                          const btn = host?.querySelector(
+                            'button'
+                          ) as HTMLButtonElement | null;
+                          btn?.click();
+                        }}
+                        className="inline-flex items-center gap-0.5 min-h-[30px] px-2.5 py-1 rounded-xl text-[11px] font-semibold border border-dashed border-[#E2136E]/40 text-[#E2136E] dark:text-[#FF7AB0] bg-white/70 dark:bg-[#1C1923]/70 hover:bg-[#E2136E]/10 transition-colors"
+                      >
+                        <span>{isEn ? 'More' : 'আরও'}</span>
+                        <ChevronRight className="w-3 h-3" />
+                      </button>
                     </div>
-                  ) : (
-                    <CategoryPicker
-                      value={it.parentId}
-                      subCategoryValue={it.subId || 'general'}
-                      onChange={(catId) =>
-                        patchItem(it.key, {
-                          parentId: catId,
-                          subId: 'general',
-                          isNew: false,
-                        })
-                      }
-                      onChangePair={(catId, subId) =>
-                        patchItem(it.key, {
-                          parentId: catId,
-                          subId,
-                          isNew: false,
-                        })
-                      }
-                      customCategories={customCategories}
-                      customParentCategories={customParentCategories}
-                      categoryOverrides={categoryOverrides}
-                      onCreateCustomCategory={onCreateCustomCategory}
-                      lang={lang}
-                    />
-                  )}
+
+                    {/* Hidden-trigger host for existing CategoryPicker modal */}
+                    <div
+                      ref={(el) => {
+                        pickerHostRefs.current[row.key] = el;
+                      }}
+                      className="[&>div>button]:hidden"
+                    >
+                      <CategoryPicker
+                        value={row.selected.parentId}
+                        subCategoryValue={row.selected.subId || 'general'}
+                        onChange={(catId) =>
+                          selectCategoryForRow(row.key, catId, 'general')
+                        }
+                        onChangePair={(catId, subId) =>
+                          selectCategoryForRow(row.key, catId, subId)
+                        }
+                        customCategories={customCategories}
+                        customParentCategories={customParentCategories}
+                        categoryOverrides={categoryOverrides}
+                        onCreateCustomCategory={onCreateCustomCategory}
+                        lang={lang}
+                      />
+                    </div>
+                  </div>
 
                   {/* Account + Date row */}
                   <div className="grid grid-cols-2 gap-2">
                     <select
-                      value={it.account}
+                      value={row.account}
                       onChange={(e) =>
-                        patchItem(it.key, {
+                        patchRow(row.key, (cur) => ({
+                          ...cur,
                           account: e.target.value as CashAccountId,
-                        })
+                        }))
                       }
                       aria-label={isEn ? 'Account' : 'অ্যাকাউন্ট'}
                       className="min-h-[38px] px-2.5 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs font-medium text-[#1F2430] dark:text-[#F1EEF5] outline-none focus:border-[#E2136E]"
@@ -798,9 +692,12 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
                     </select>
                     <input
                       type="date"
-                      value={it.date}
+                      value={row.date}
                       onChange={(e) =>
-                        patchItem(it.key, { date: e.target.value })
+                        patchRow(row.key, (cur) => ({
+                          ...cur,
+                          date: e.target.value,
+                        }))
                       }
                       aria-label={isEn ? 'Date' : 'তারিখ'}
                       className="min-h-[38px] px-2.5 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs font-medium text-[#1F2430] dark:text-[#F1EEF5] outline-none focus:border-[#E2136E]"
@@ -839,21 +736,16 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
               <button
                 type="button"
                 onClick={() => void handleSaveAll()}
-                disabled={saving || missingAmountCount > 0}
+                disabled={saving || validRowCount === 0}
                 className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#E2136E] text-white text-xs font-bold disabled:opacity-50 active:scale-[0.98] transition-transform"
               >
-                {saving ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Check className="w-3.5 h-3.5" />
-                )}
+                <Check className="w-3.5 h-3.5" />
                 <span>{isEn ? 'Save all' : 'সব যোগ করুন'}</span>
               </button>
             </div>
           </div>
         </div>
       )}
-
     </div>
   );
 };
