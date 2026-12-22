@@ -20,6 +20,7 @@ import {
 import { ResolvedBazarCatalog } from '../utils/bazarCatalog';
 import { formatDigits, formatTaka, toEnglishDigits } from '../utils/bengali';
 import { getTwoLevelCategoryDisplay } from '../utils/categories';
+import { getTwoLevelCategoryEmoji } from '../utils/emoji';
 import {
   CategorySuggestion,
   DetectedItem,
@@ -474,6 +475,13 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
                 !Number.isFinite(row.amount) ||
                 row.amount <= 0;
               const rowErr = rowErrors[row.key];
+              const selectedEmoji = getTwoLevelCategoryEmoji(
+                row.selected.parentId,
+                row.selected.subId || 'general',
+                customCategories,
+                customParentCategories,
+                categoryOverrides
+              );
 
               return (
                 <div
@@ -484,8 +492,14 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
                       : 'bg-[#F8F8FA] dark:bg-[#121018] border-[#ECECF1] dark:border-[#2A2536]'
                   }`}
                 >
-                  {/* Top row: editable note + editable amount + remove */}
+                  {/* Top row: selected category emoji box + editable note + editable amount + remove */}
                   <div className="flex items-center gap-2">
+                    <span
+                      className="w-9 h-[38px] rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] flex items-center justify-center text-base shrink-0"
+                      aria-hidden="true"
+                    >
+                      {selectedEmoji}
+                    </span>
                     <input
                       type="text"
                       value={row.note}
@@ -600,6 +614,13 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
                           customParentCategories,
                           categoryOverrides
                         );
+                        const chipEmoji = getTwoLevelCategoryEmoji(
+                          sug.parentId,
+                          sug.subId || 'general',
+                          customCategories,
+                          customParentCategories,
+                          categoryOverrides
+                        );
                         const label = disp.isGeneral
                           ? disp.categoryLabel
                           : `${disp.categoryLabel} › ${disp.subCategoryLabel}`;
@@ -621,7 +642,7 @@ export const SmartEntryBar: React.FC<SmartEntryBarProps> = ({
                                 : 'bg-white dark:bg-[#1C1923] text-[#1F2430] dark:text-[#F1EEF5] border-[#ECECF1] dark:border-[#2A2536] hover:border-[#E2136E]/50'
                             }`}
                           >
-                            <span>{disp.emoji}</span>
+                            <span>{chipEmoji}</span>
                             <span className="truncate max-w-[175px]">
                               {label}
                             </span>

@@ -45,6 +45,7 @@ export interface OfflineDetectContext {
   bazarCatalog: ResolvedBazarCatalog;
   lastUsedAccount?: ExpensePaymentSource | string;
   lang: Language;
+  friends?: Array<{ name: string }>;
 }
 
 export interface CategorySuggestion {
@@ -769,7 +770,8 @@ interface WordMatchResult {
 function matchWord(
   rawToken: string,
   dict: CachedDict,
-  learnStore: OfflineLearnStore
+  learnStore: OfflineLearnStore,
+  strictMode = false
 ): WordMatchResult {
   const trimmed = rawToken.trim();
   if (!trimmed) {
@@ -820,7 +822,7 @@ function matchWord(
     };
   }
 
-  // 0) Learned user alias
+  // 0) Learned user alias (applied first so user corrections always win)
   const learnedAlias = learnStore.aliases[lower];
   if (learnedAlias) {
     const targetCanonicalLower = normalizeLatinToken(learnedAlias);
@@ -882,12 +884,14 @@ function matchWord(
   let bestScore = 0;
   let bestTie = 0;
 
-  // Check candidate pool: phonetic bucket + dictionary English entries
+  // Check candidate pool: dictionary English entries
   for (const cand of dict.englishEntries) {
     const target = cand.termLower;
     if (target.length < 3) continue;
-    // Skip very disparate lengths unless prefix match applies
-    const isPrefix = target.startsWith(lower) && lower.length >= 3;
+    const isRawPrefix = target.startsWith(lower) && lower.length >= 3;
+    const isPrefix = strictMode
+      ? isRawPrefix && lower.length >= 5 && lower.length / target.length >= 0.7
+      : isRawPrefix;
     const isSamePhonetic = Boolean(pk && cand.phonetic && pk === cand.phonetic);
 
     const maxLen = Math.max(lower.length, target.length);
@@ -919,7 +923,14 @@ function matchWord(
     }
   }
 
-  if (bestEntry && bestScore >= 0.7) {
+  const minScore = strictMode ? 0.8 : 0.7;
+  const allowStrictFuzzy =
+    !strictMode ||
+    bestScore >= 0.84 ||
+    (bestEntry !== null &&
+      (lower.length >= 5 ||
+        Boolean(pk && bestEntry.phonetic && pk === bestEntry.phonetic)));
+  if (bestEntry && bestScore >= minScore && allowStrictFuzzy) {
     const canonLower = bestEntry.canonical.toLowerCase();
     return {
       displayWord: bestEntry.canonical,
@@ -1361,3 +1372,190 @@ export function detectEntries(
 
   return items;
 }
+
+const PERSON_HONORIFICS = new Set([
+  'vai',
+  'bhai',
+  'apu',
+  'bhabi',
+  'dada',
+  'didi',
+  'sir',
+  'madam',
+  'uncle',
+  'aunt',
+  'auntie',
+  'mama',
+  'mamu',
+  'chacha',
+  'kaka',
+  'mia',
+  'khan',
+  'ahmed',
+  'rahman',
+  'islam',
+  'uddin',
+  'hossain',
+]);
+
+/**
+ * Corrects obvious misspellings in a saved expense note (100% offline).
+ * Stricter threshold (>= 0.8), leaves numbers, units, Bengali script, short (<3)
+ * words, friend names, and unknown words untouched, and applies learned aliases first.
+ */
+export function correctNoteSpelling(
+  note: string,
+  ctx: OfflineDetectContext
+): { text: string; changed: boolean } {
+  const raw = note || '';
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { text: raw, changed: false };
+  }
+
+  const dict = getOrBuildDict(ctx);
+  const learnStore = getOfflineLearnSnapshot();
+
+  const friendWordSet = new Set<string>();
+  for (const f of ctx.friends || []) {
+    const parts = normalizeLearnText(f.name || '')
+      .split(/\s+/)
+      .filter(Boolean);
+    for (const part of parts) {
+      friendWordSet.add(part);
+    }
+  }
+
+  interface TokenFixInfo {
+    rawPart: string;
+    isSpace: boolean;
+    lead: string;
+    core: string;
+    trail: string;
+    isEligibleWord: boolean;
+    replacementCore: string | null;
+  }
+
+  const parts = trimmed.split(/(\s+)/);
+  const analyzed: TokenFixInfo[] = [];
+  let alphaCount = 0;
+  let correctedCount = 0;
+
+  for (const part of parts) {
+    if (!part) continue;
+    if (/^\s+$/.test(part)) {
+      analyzed.push({
+        rawPart: part,
+        isSpace: true,
+        lead: '',
+        core: '',
+        trail: '',
+        isEligibleWord: false,
+        replacementCore: null,
+      });
+      continue;
+    }
+
+    const tokMatch = part.match(
+      /^([^\p{L}\p{N}]*)([\p{L}\p{N}._-]+)([^\p{L}\p{N}]*)$/u
+    );
+    if (!tokMatch) {
+      analyzed.push({
+        rawPart: part,
+        isSpace: false,
+        lead: '',
+        core: part,
+        trail: '',
+        isEligibleWord: false,
+        replacementCore: null,
+      });
+      continue;
+    }
+
+    const [, lead, core, trail] = tokMatch;
+    const coreEnDigits = toEnglishDigits(core);
+    const lower = normalizeLatinToken(core);
+
+    const shouldSkip =
+      isBengaliScript(core) ||
+      /\d/.test(coreEnDigits) ||
+      !lower ||
+      lower.length < 3 ||
+      UNIT_SET.has(lower) ||
+      CURRENCY_TOKENS.has(lower) ||
+      MULTIPLIER_TOKENS.has(lower) ||
+      ACCOUNT_TOKEN_SET.has(lower) ||
+      RELATIVE_DATE_WORDS.has(lower) ||
+      STOP_MATCH_WORDS.has(lower) ||
+      PERSON_HONORIFICS.has(lower) ||
+      friendWordSet.has(lower);
+
+    if (shouldSkip) {
+      analyzed.push({
+        rawPart: part,
+        isSpace: false,
+        lead,
+        core,
+        trail,
+        isEligibleWord: false,
+        replacementCore: null,
+      });
+      continue;
+    }
+
+    alphaCount += 1;
+    const res = matchWord(core, dict, learnStore, true);
+    if (res.changedSpelling && res.matchScore >= 0.8 && res.displayWord) {
+      correctedCount += 1;
+      analyzed.push({
+        rawPart: part,
+        isSpace: false,
+        lead,
+        core,
+        trail,
+        isEligibleWord: true,
+        replacementCore: res.displayWord,
+      });
+    } else {
+      analyzed.push({
+        rawPart: part,
+        isSpace: false,
+        lead,
+        core,
+        trail,
+        isEligibleWord: true,
+        replacementCore: null,
+      });
+    }
+  }
+
+  if (correctedCount === 0) {
+    return { text: trimmed, changed: false };
+  }
+
+  const allEligibleCorrected = correctedCount === alphaCount;
+  const resultParts = analyzed.map((item) => {
+    if (item.isSpace || !item.replacementCore) {
+      return item.rawPart;
+    }
+    const { core, replacementCore, lead, trail } = item;
+    let formatted = replacementCore;
+    if (core.length >= 2 && core === core.toUpperCase()) {
+      formatted = replacementCore.toUpperCase();
+    } else if (core[0] !== core[0].toLowerCase()) {
+      formatted = capitalizeSmart(replacementCore);
+    } else if (allEligibleCorrected) {
+      formatted = capitalizeSmart(replacementCore);
+    } else {
+      formatted = replacementCore.toLowerCase();
+    }
+    return `${lead}${formatted}${trail}`;
+  });
+
+  const nextText = resultParts.join('');
+  return {
+    text: nextText,
+    changed: nextText !== trimmed,
+  };
+}
+

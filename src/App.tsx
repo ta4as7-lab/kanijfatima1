@@ -180,6 +180,7 @@ import { ReportPdfModal } from './components/ReportPdfModal';
 import { SavedFilesModal } from './components/SavedFilesModal';
 import { SmartEntryBar } from './components/SmartEntryBar';
 import { bootstrapFromHistory, learnFromExpense } from './utils/offlineLearn';
+import { correctNoteSpelling } from './utils/offlineDetect';
 import { shareFile } from './utils/exports';
 import {
   emitExternalBackupShared,
@@ -2343,6 +2344,43 @@ export default function App() {
       learnWeight?: number;
     }
   ) => {
+    const prevExpForSpelling = editId
+      ? dataRef.current.expenses.find((e) => e.id === editId)
+      : undefined;
+    const isDebtEntryForSpelling =
+      entry.account === 'credit' ||
+      entry.account === 'loan' ||
+      Boolean(
+        prevExpForSpelling?.linkedDebtTxId ||
+          prevExpForSpelling?.linkedDebtSettlementId ||
+          prevExpForSpelling?.isStoreCreditPayment
+      );
+
+    let spellingFixNotice: string | null = null;
+    const rawNoteBeforeFix = (entry.note || '').trim();
+    if (
+      rawNoteBeforeFix &&
+      !isDebtEntryForSpelling &&
+      options?.learnWeight === undefined
+    ) {
+      const spRes = correctNoteSpelling(rawNoteBeforeFix, {
+        expenses: dataRef.current.expenses,
+        customCategories: dataRef.current.customCategories,
+        customParentCategories: dataRef.current.customParentCategories,
+        categoryOverrides: dataRef.current.categoryOverrides,
+        bazarCatalog: resolveBazarCatalog(dataRef.current.bazarCustomNodes, true),
+        lastUsedAccount: dataRef.current.settings.lastUsedAccount,
+        lang,
+        friends: dataRef.current.friends,
+      });
+      if (spRes.changed && spRes.text) {
+        entry = { ...entry, note: spRes.text };
+        spellingFixNotice = isEn
+          ? `Note spelling fixed: ${rawNoteBeforeFix} → ${spRes.text}`
+          : `নোটের বানান ঠিক করা হয়েছে: ${rawNoteBeforeFix} → ${spRes.text}`;
+      }
+    }
+
     if (entry.paymentSplit && entry.paymentSplit.length > 0) {
       const roundedAmount = Math.round(entry.amount * 100) / 100;
       const partsSum = Math.round(
@@ -2596,13 +2634,14 @@ export default function App() {
         );
       }
       notify(
-        editId
-          ? isEn
-            ? 'Split payment expense updated'
-            : 'ভাগ করা পেমেন্টের খরচ আপডেট হয়েছে'
-          : isEn
-            ? 'Split payment expense saved'
-            : 'ভাগ করা পেমেন্টের খরচ সংরক্ষিত হয়েছে'
+        spellingFixNotice ||
+          (editId
+            ? isEn
+              ? 'Split payment expense updated'
+              : 'ভাগ করা পেমেন্টের খরচ আপডেট হয়েছে'
+            : isEn
+              ? 'Split payment expense saved'
+              : 'ভাগ করা পেমেন্টের খরচ সংরক্ষিত হয়েছে')
       );
       return;
     }
@@ -3170,13 +3209,14 @@ export default function App() {
       );
     }
     notify(
-      editId
-        ? isEn
-          ? 'Expense updated'
-          : 'খরচ আপডেট হয়েছে'
-        : isEn
-          ? 'Expense added'
-          : 'খরচ যোগ হয়েছে'
+      spellingFixNotice ||
+        (editId
+          ? isEn
+            ? 'Expense updated'
+            : 'খরচ আপডেট হয়েছে'
+          : isEn
+            ? 'Expense added'
+            : 'খরচ যোগ হয়েছে')
     );
   };
 
