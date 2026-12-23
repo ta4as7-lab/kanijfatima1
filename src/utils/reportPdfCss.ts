@@ -84,7 +84,7 @@ body {
   gap: 14px;
   padding-bottom: 10px;
   margin-bottom: 12px;
-  border-bottom: 2.5px solid #0f766e;
+  border-bottom: 2.5px solid #1e3a5f;
   break-inside: avoid;
   page-break-inside: avoid;
   break-after: avoid;
@@ -103,9 +103,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: #fff8eb;
+  background: #eef7ff;
   color: #0f172a;
-  border: 1.5px solid #e87503;
+  border: 1.5px solid #4aa8e8;
   border-radius: 7px;
   padding: 4px 10px 3px 8px;
   font-family: "Noto Sans Bengali", "Noto Sans", system-ui, sans-serif;
@@ -149,7 +149,7 @@ body {
   font-size: 13px;
   font-weight: 600;
   line-height: 1.4;
-  color: #0f766e;
+  color: #1e3a5f;
 }
 
 .report-generated-meta {
@@ -199,8 +199,8 @@ h3,
 }
 
 .report-document .card.highlight {
-  background: #ecfdf5;
-  border-color: #6ee7b7;
+  background: #eef4fb;
+  border-color: #bfd0e6;
 }
 
 .report-my-cost-banner {
@@ -298,7 +298,7 @@ h3,
 .report-section-sub {
   font-size: 12px;
   font-weight: 600;
-  color: #0f766e;
+  color: #1e3a5f;
   flex-shrink: 0;
 }
 
@@ -425,11 +425,11 @@ h3,
 }
 
 .report-document tr.totals td {
-  background: #ecfdf5 !important;
+  background: #eef4fb !important;
   color: #0f172a;
   font-weight: 700;
-  border-top: 1.5px solid #0f766e;
-  border-bottom: 1.5px solid #0f766e;
+  border-top: 1.5px solid #1e3a5f;
+  border-bottom: 1.5px solid #1e3a5f;
 }
 
 .report-document tr.shop-group-row td {
@@ -453,7 +453,7 @@ h3,
   margin-bottom: 12px;
   padding: 10px 14px;
   border-radius: 8px;
-  background: #0f766e;
+  background: #1e3a5f;
   color: #ffffff;
   display: flex;
   justify-content: space-between;

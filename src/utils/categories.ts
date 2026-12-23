@@ -24,7 +24,7 @@ export const PARENT_CATEGORIES: ParentCategoryDef[] = [
   { id: 'food', nameBn: 'খাবার', nameEn: 'Food', color: '#0F766E', emoji: '🍽️' },
   { id: 'transport', nameBn: 'যাতায়াত', nameEn: 'Transportation', color: '#0284C7', emoji: '🚌' },
   { id: 'stay', nameBn: 'থাকা', nameEn: 'Stay', color: '#0D9488', emoji: '🏠' },
-  { id: 'education', nameBn: 'শিক্ষা', nameEn: 'Education', color: '#2563EB', emoji: '🎓' },
+  { id: 'education', nameBn: 'শিক্ষা', nameEn: 'Education', color: '#65A30D', emoji: '🎓' },
   { id: 'health', nameBn: 'স্বাস্থ্য', nameEn: 'Health', color: '#E11D48', emoji: '🏥' },
   { id: 'bills', nameBn: 'বিল ও যোগাযোগ', nameEn: 'Bills & Communication', color: '#D97706', emoji: '🧾' },
   { id: 'personal', nameBn: 'ব্যক্তিগত', nameEn: 'Personal', color: '#7C3AED', emoji: '🛍️' },

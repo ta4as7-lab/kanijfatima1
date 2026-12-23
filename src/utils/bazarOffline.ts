@@ -34,6 +34,13 @@ export interface BazarOfflineItem extends BazarSmartItem {
   originalText?: string;
   suggestions?: BazarSuggestion[];
   confidence?: number;
+  ambiguous?: boolean;
+  /** True when ambiguous with no learned/history preference, so user must pick a chip. */
+  needsChoice?: boolean;
+  /** Canonical base+qualifier key for learning (e.g. "dhoniya+leaf"). */
+  baseQualifierKey?: string;
+  /** True when the typed text had no qualifier words. */
+  hasQualifier?: boolean;
 }
 
 export interface DetectBazarItemsOptions {
@@ -43,6 +50,196 @@ export interface DetectBazarItemsOptions {
   lang?: Language;
   history?: BazarListItem[];
 }
+
+export type CanonicalQualifier =
+  | 'leaf'
+  | 'powder'
+  | 'whole'
+  | 'raw'
+  | 'ripe'
+  | 'dried'
+  | 'fried'
+  | 'oil'
+  | 'paste'
+  | 'sauce'
+  | 'liquid'
+  | 'sweet'
+  | 'sour'
+  | 'red'
+  | 'black'
+  | 'broiler'
+  | 'sonali'
+  | 'deshi'
+  | 'chicken'
+  | 'duck'
+  | 'quail'
+  | 'soybean'
+  | 'mustard'
+  | 'olive'
+  | 'palm'
+  | 'date'
+  | 'sugarcane';
+
+/**
+ * Qualifier table mapping normalized Bengali, English, and Banglish words
+ * to canonical qualifiers. Qualifiers are NEVER fuzzy-matched into other words.
+ */
+export const QUALIFIERS: Record<string, CanonicalQualifier> = {
+  // leaf (form)
+  pata: 'leaf',
+  patta: 'leaf',
+  paata: 'leaf',
+  'পাতা': 'leaf',
+  leaf: 'leaf',
+  leaves: 'leaf',
+  // powder (form)
+  gura: 'powder',
+  guro: 'powder',
+  gora: 'powder',
+  'গুঁড়া': 'powder',
+  'গুড়া': 'powder',
+  'গুঁড়ো': 'powder',
+  'গুড়ো': 'powder',
+  powder: 'powder',
+  powdered: 'powder',
+  // whole (form)
+  gota: 'whole',
+  'গোটা': 'whole',
+  whole: 'whole',
+  dana: 'whole',
+  'দানা': 'whole',
+  // oil (form)
+  tel: 'oil',
+  tell: 'oil',
+  'তেল': 'oil',
+  'তৈল': 'oil',
+  oil: 'oil',
+  // paste (form)
+  bata: 'paste',
+  'বাটা': 'paste',
+  paste: 'paste',
+  // sauce (form)
+  sauce: 'sauce',
+  ketchup: 'sauce',
+  'সস': 'sauce',
+  // liquid (form)
+  torol: 'liquid',
+  'তরল': 'liquid',
+  liquid: 'liquid',
+  // raw (state)
+  kacha: 'raw',
+  kancha: 'raw',
+  kaca: 'raw',
+  'কাঁচা': 'raw',
+  'কাচা': 'raw',
+  raw: 'raw',
+  green: 'raw',
+  // ripe (state)
+  pakka: 'ripe',
+  paka: 'ripe',
+  'পাকা': 'ripe',
+  ripe: 'ripe',
+  // dried (state)
+  shukna: 'dried',
+  sukna: 'dried',
+  'শুকনা': 'dried',
+  'শুকনো': 'dried',
+  dry: 'dried',
+  dried: 'dried',
+  // fried (state)
+  bhaja: 'fried',
+  vaja: 'fried',
+  'ভাজা': 'fried',
+  fried: 'fried',
+  // sweet / sour (taste)
+  mishti: 'sweet',
+  misti: 'sweet',
+  'মিষ্টি': 'sweet',
+  sweet: 'sweet',
+  tok: 'sour',
+  'টক': 'sour',
+  sour: 'sour',
+  // color
+  lal: 'red',
+  'লাল': 'red',
+  red: 'red',
+  kalo: 'black',
+  'কালো': 'black',
+  black: 'black',
+  // poultry / egg / meat origin
+  broiler: 'broiler',
+  broilar: 'broiler',
+  boilar: 'broiler',
+  'ব্রয়লার': 'broiler',
+  sonali: 'sonali',
+  shonali: 'sonali',
+  'সোনালী': 'sonali',
+  deshi: 'deshi',
+  desi: 'deshi',
+  'দেশি': 'deshi',
+  murgir: 'chicken',
+  'মুরগির': 'chicken',
+  hasher: 'duck',
+  haser: 'duck',
+  duck: 'duck',
+  'হাঁসের': 'duck',
+  koyeler: 'quail',
+  quail: 'quail',
+  'কোয়েলের': 'quail',
+  // oil / jaggery source
+  soyabin: 'soybean',
+  soybean: 'soybean',
+  soabin: 'soybean',
+  'সয়াবিন': 'soybean',
+  sorisha: 'mustard',
+  shorisha: 'mustard',
+  sorisa: 'mustard',
+  mustard: 'mustard',
+  'সরিষার': 'mustard',
+  'সরিষা': 'mustard',
+  olive: 'olive',
+  jaitun: 'olive',
+  'অলিভ': 'olive',
+  palm: 'palm',
+  'পাম': 'palm',
+  khejurer: 'date',
+  khejur: 'date',
+  'খেজুরের': 'date',
+  date: 'date',
+  akher: 'sugarcane',
+  'আখের': 'sugarcane',
+  sugarcane: 'sugarcane',
+};
+
+const QUALIFIER_GROUP: Record<CanonicalQualifier, string> = {
+  leaf: 'form',
+  powder: 'form',
+  whole: 'form',
+  oil: 'form',
+  paste: 'form',
+  sauce: 'form',
+  liquid: 'form',
+  raw: 'state',
+  ripe: 'state',
+  dried: 'state',
+  fried: 'state',
+  sweet: 'taste',
+  sour: 'taste',
+  red: 'color',
+  black: 'color',
+  broiler: 'origin',
+  sonali: 'origin',
+  deshi: 'origin',
+  chicken: 'animal',
+  duck: 'animal',
+  quail: 'animal',
+  soybean: 'source',
+  mustard: 'source',
+  olive: 'source',
+  palm: 'source',
+  date: 'source',
+  sugarcane: 'source',
+};
 
 const BN_DIGITS = '০১২৩৪৫৬৭৮৯';
 const BENGALI_RE = /[\u0980-\u09FF]/;
@@ -60,6 +257,40 @@ const UNIT_AND_NOISE_WORDS = new Set([
 const SHOP_SUFFIX_RE =
   /^(?:store|shop|bazar|mart|supermart|supershop|traders|enterprise|corner|house|point|bhandar|দোকান|স্টোর|বাজার|মার্ট|শপ|সেন্টার|ট্রেডার্স|ভান্ডার|বিতান)$/i;
 
+function normalizeRawToken(raw: string): string {
+  return normalizeBazarSearchText(raw)
+    .replace(/([a-z])\1{2,}/g, '$1')
+    .replace(/[^\p{L}\p{M}\p{N}]/gu, '')
+    .trim();
+}
+
+// Normalized lookup table so Bengali variants (গুঁড়া / গুড়া / গুঁড়ো) match exactly.
+const QUALIFIER_MAP = new Map<string, CanonicalQualifier>();
+for (const [k, v] of Object.entries(QUALIFIERS)) {
+  const nk = normalizeRawToken(k);
+  if (nk) QUALIFIER_MAP.set(nk, v);
+}
+
+// Compound suffixes to split words like "dhonepata" -> ["dhone", "pata"], "ধনেপাতা" -> ["ধনে", "পাতা"].
+const COMPOUND_QUALIFIER_SUFFIXES: { suffix: string; qual: CanonicalQualifier }[] = (
+  [
+    { suffix: 'patta', qual: 'leaf' },
+    { suffix: 'paata', qual: 'leaf' },
+    { suffix: 'pata', qual: 'leaf' },
+    { suffix: 'পাতা', qual: 'leaf' },
+    { suffix: 'gura', qual: 'powder' },
+    { suffix: 'guro', qual: 'powder' },
+    { suffix: 'গুড়া', qual: 'powder' },
+    { suffix: 'গুড়ো', qual: 'powder' },
+    { suffix: 'গুরা', qual: 'powder' },
+    { suffix: 'গুরো', qual: 'powder' },
+    { suffix: 'bata', qual: 'paste' },
+    { suffix: 'বাটা', qual: 'paste' },
+    { suffix: 'bhaja', qual: 'fried' },
+    { suffix: 'ভাজা', qual: 'fried' },
+  ] as const
+).map((x) => ({ suffix: normalizeRawToken(x.suffix), qual: x.qual }));
+
 /**
  * Seed map of common Banglish / misspelled words to verified BUILTIN_L3 IDs.
  * Every ID is verified against BUILTIN_L3 at module load and skipped if absent.
@@ -68,7 +299,7 @@ const RAW_SEED_MAP: Record<string, string[]> = {
   potato: ['aloo', 'alu', 'aalu', 'aluu', 'allu', 'potato', 'poteto', 'potatos', 'potatoes'],
   onion: ['piyaj', 'piyaz', 'peyaj', 'peyaz', 'piaz', 'piaj', 'peaj', 'peaz', 'piyazz', 'onion', 'onions', 'onin'],
   green_chili: ['kacha morich', 'kacha moric', 'kancha morich', 'kaca morich', 'morich', 'moric', 'morch', 'green chili', 'green chilli', 'chilli', 'chili'],
-  chili_powder: ['lal morich', 'morich gura', 'gura morich', 'chili powder', 'chilli powder', 'marich'],
+  chili_powder: ['lal morich', 'morich gura', 'gura morich', 'chili powder', 'chilli powder', 'marich', 'morich'],
   tomato: ['tometo', 'tomato', 'tamato', 'tameto', 'tomatos', 'tomatoes', 'tomoto'],
   garlic: ['rosun', 'roshun', 'roshon', 'roson', 'garlik', 'garlic'],
   ginger: ['ada', 'adda', 'ginger', 'ginjer'],
@@ -110,8 +341,8 @@ const RAW_SEED_MAP: Record<string, string[]> = {
   cucumber: ['shosha', 'sosa', 'sosha', 'shosa', 'khira', 'cucumber'],
   carrot: ['gajor', 'gajar', 'carrot', 'carot'],
   lemon: ['lebu', 'limu', 'nimbu', 'lemon'],
-  coriander_leaves: ['dhonepata', 'dhone pata', 'dhoniapata', 'dhonia pata', 'coriander leaf', 'coriander leaves'],
-  coriander_powder: ['dhonia', 'dhoniya', 'dhone gura', 'coriander', 'coriander powder'],
+  coriander_leaves: ['dhonepata', 'dhone pata', 'dhoniapata', 'dhonia pata', 'dhoniya pata', 'dhone', 'dhonia', 'dhoniya', 'coriander leaf', 'coriander leaves'],
+  coriander_powder: ['dhonia', 'dhoniya', 'dhone', 'dhone gura', 'dhoniya gura', 'dhonia gura', 'coriander', 'coriander powder'],
   turmeric: ['holud', 'halud', 'holod', 'turmeric', 'turmaric'],
   cumin: ['jira', 'jeera', 'zeera', 'jra', 'cumin'],
   potol: ['potol', 'patol'],
@@ -163,6 +394,17 @@ for (const [id, words] of Object.entries(RAW_SEED_MAP)) {
   }
 }
 
+interface DictTerm {
+  norm: string;
+  baseNorm: string;
+  baseWords: string[];
+  baseWordPhonetics: string[];
+  basePhonetic: string;
+  qualifiers: CanonicalQualifier[];
+  isBn: boolean;
+  isPrimary: boolean;
+}
+
 interface DictTarget {
   key: string;
   catalogId?: string;
@@ -173,14 +415,9 @@ interface DictTarget {
   defaultUnit: BazarUnit;
   isLearned: boolean;
   order: number;
-  terms: {
-    norm: string;
-    words: string[];
-    wordPhonetics: string[];
-    phonetic: string;
-    isBn: boolean;
-    isPrimary: boolean;
-  }[];
+  qualifiers: Set<CanonicalQualifier>;
+  baseWordSet: Set<string>;
+  terms: DictTerm[];
 }
 
 interface CachedDictionary {
@@ -190,6 +427,7 @@ interface CachedDictionary {
   learnVersion: number;
   targets: DictTarget[];
   byKey: Map<string, DictTarget>;
+  baseOwners: Map<string, Set<string>>;
 }
 
 let cachedDict: CachedDictionary | null = null;
@@ -214,9 +452,58 @@ function normalizePhrase(raw: string): string {
   return parts.join(' ').trim();
 }
 
+/**
+ * Splits a normalized phrase into non-qualifier base words and canonical qualifier tags.
+ * Handles compound words like "dhonepata" -> base "dhone" + qualifier "leaf".
+ */
+function splitBaseAndQualifiers(normPhrase: string): {
+  baseWords: string[];
+  qualifiers: CanonicalQualifier[];
+} {
+  const baseWords: string[] = [];
+  const qualSet = new Set<CanonicalQualifier>();
+  if (!normPhrase) return { baseWords, qualifiers: [] };
+
+  for (const rawTok of normPhrase.split(' ')) {
+    if (!rawTok) continue;
+    const direct = QUALIFIER_MAP.get(rawTok);
+    if (direct) {
+      qualSet.add(direct);
+      continue;
+    }
+
+    // Check compound suffix (e.g. dhonepata, dhoniapata, ধনেপাতা)
+    let splitDone = false;
+    for (const { suffix, qual } of COMPOUND_QUALIFIER_SUFFIXES) {
+      if (rawTok.length > suffix.length + 1 && rawTok.endsWith(suffix)) {
+        const prefix = rawTok.slice(0, rawTok.length - suffix.length);
+        // Never split short ambiguous suffixes or non-compound words like "potato"
+        if (prefix.length >= 2) {
+          baseWords.push(prefix);
+          qualSet.add(qual);
+          splitDone = true;
+          break;
+        }
+      }
+    }
+    if (!splitDone) {
+      baseWords.push(rawTok);
+    }
+  }
+
+  return { baseWords, qualifiers: Array.from(qualSet) };
+}
+
+function makeBaseQualifierKey(baseWords: string[], qualifiers: CanonicalQualifier[]): string {
+  const b = baseWords.join(' ').trim();
+  const q = [...new Set(qualifiers)].sort().join('+');
+  if (b && q) return `${b} ${q}`;
+  return b || q;
+}
+
 function phoneticKey(raw: string): string {
   if (!raw || isBengali(raw)) return '';
-  let s = raw
+  const s = raw
     .toLowerCase()
     .replace(/[^a-z]/g, '')
     .replace(/ph/g, 'f')
@@ -325,25 +612,40 @@ function getFallbackGroup(
   return { l1Id: 'others', l2Id: 'other_general' };
 }
 
-function buildTargetTerms(phrases: { text: string; isPrimary: boolean }[]) {
+function buildTargetTerms(phrases: { text: string; isPrimary: boolean }[]): {
+  terms: DictTerm[];
+  qualifiers: Set<CanonicalQualifier>;
+  baseWordSet: Set<string>;
+} {
   const seen = new Set<string>();
-  const terms: DictTarget['terms'] = [];
+  const terms: DictTerm[] = [];
+  const qualifiers = new Set<CanonicalQualifier>();
+  const baseWordSet = new Set<string>();
+
   for (const p of phrases) {
     const norm = normalizePhrase(p.text);
     if (!norm || seen.has(norm)) continue;
     seen.add(norm);
-    const words = norm.split(' ').filter(Boolean);
     const isBn = isBengali(norm);
+    const { baseWords, qualifiers: termQuals } = splitBaseAndQualifiers(norm);
+    for (const q of termQuals) qualifiers.add(q);
+    for (const bw of baseWords) {
+      if (bw.length >= 2) baseWordSet.add(bw);
+    }
+    const baseNorm = baseWords.join(' ');
     terms.push({
       norm,
-      words,
-      wordPhonetics: isBn ? [] : words.map(phoneticKey),
-      phonetic: isBn ? '' : phoneticKey(norm),
+      baseNorm,
+      baseWords,
+      baseWordPhonetics: isBn ? [] : baseWords.map(phoneticKey),
+      basePhonetic: isBn || !baseNorm ? '' : phoneticKey(baseNorm),
+      qualifiers: termQuals,
       isBn,
       isPrimary: p.isPrimary,
     });
   }
-  return terms;
+
+  return { terms, qualifiers, baseWordSet };
 }
 
 function getDictionary(opts?: DetectBazarItemsOptions): CachedDictionary {
@@ -367,23 +669,32 @@ function getDictionary(opts?: DetectBazarItemsOptions): CachedDictionary {
   const byKey = new Map<string, DictTarget>();
   const entries = getCatalogEntries(opts?.catalog);
 
-  const ensureTarget = (t: Omit<DictTarget, 'terms' | 'order'>, phrases: { text: string; isPrimary: boolean }[]) => {
+  const ensureTarget = (
+    t: Omit<DictTarget, 'terms' | 'order' | 'qualifiers' | 'baseWordSet'>,
+    phrases: { text: string; isPrimary: boolean }[]
+  ) => {
     const existing = byKey.get(t.key);
     if (existing) {
       if (t.isLearned) existing.isLearned = true;
+      const built = buildTargetTerms(phrases);
       const existingNorms = new Set(existing.terms.map((x) => x.norm));
-      for (const nt of buildTargetTerms(phrases)) {
+      for (const nt of built.terms) {
         if (!existingNorms.has(nt.norm)) {
           existing.terms.push(nt);
           existingNorms.add(nt.norm);
         }
       }
+      for (const q of built.qualifiers) existing.qualifiers.add(q);
+      for (const bw of built.baseWordSet) existing.baseWordSet.add(bw);
       return existing;
     }
+    const built = buildTargetTerms(phrases);
     const created: DictTarget = {
       ...t,
       order: targets.length,
-      terms: buildTargetTerms(phrases),
+      qualifiers: built.qualifiers,
+      baseWordSet: built.baseWordSet,
+      terms: built.terms,
     };
     targets.push(created);
     byKey.set(t.key, created);
@@ -482,11 +793,23 @@ function getDictionary(opts?: DetectBazarItemsOptions): CachedDictionary {
         isLearned: true,
       },
       [
-        { text: wordKey, isPrimary: false },
         { text: entry.nameBn, isPrimary: true },
         { text: entry.nameEn, isPrimary: true },
       ]
     );
+  }
+
+  // Build index of base words -> target keys that own them (for ambiguity detection)
+  const baseOwners = new Map<string, Set<string>>();
+  for (const target of targets) {
+    for (const bw of target.baseWordSet) {
+      let set = baseOwners.get(bw);
+      if (!set) {
+        set = new Set<string>();
+        baseOwners.set(bw, set);
+      }
+      set.add(target.key);
+    }
   }
 
   cachedDict = {
@@ -496,65 +819,79 @@ function getDictionary(opts?: DetectBazarItemsOptions): CachedDictionary {
     learnVersion: learnVer,
     targets,
     byKey,
+    baseOwners,
   };
   return cachedDict;
 }
 
-function scoreTermPair(
-  qNorm: string,
-  qWords: string[],
-  qPh: string,
+/**
+ * Scores query base words against a target term's base words.
+ * Qualifier words are already stripped so they are NEVER fuzzy-matched!
+ */
+function scoreBaseTermPair(
+  qBaseNorm: string,
+  qBaseWords: string[],
+  qBasePh: string,
   qIsBn: boolean,
-  term: DictTarget['terms'][number]
-): number {
+  term: DictTerm
+): { score: number; exactBase: boolean } {
+  if (!qBaseNorm || !term.baseNorm) return { score: 0, exactBase: false };
+
   // Pure Bengali rule: exact phrase / exact token match only (never auto-correct Bengali typos)
   if (qIsBn) {
-    if (!term.isBn) return 0;
-    if (term.norm === qNorm) return term.isPrimary ? 1.0 : 0.98;
-    if (term.words.includes(qNorm) || qWords.some((qw) => qw.length >= 2 && term.words.includes(qw))) {
-      return 0.9;
+    if (!term.isBn) return { score: 0, exactBase: false };
+    if (term.baseNorm === qBaseNorm) {
+      return { score: term.isPrimary ? 1.0 : 0.98, exactBase: true };
     }
-    return 0;
+    if (
+      term.baseWords.includes(qBaseNorm) ||
+      qBaseWords.some((qw) => qw.length >= 2 && term.baseWords.includes(qw))
+    ) {
+      return { score: 0.9, exactBase: true };
+    }
+    return { score: 0, exactBase: false };
   }
 
-  if (term.isBn) return 0;
+  if (term.isBn) return { score: 0, exactBase: false };
+
+  // Whole base-phrase exact match
+  if (term.baseNorm === qBaseNorm) {
+    return { score: term.isPrimary ? 1.0 : 0.99, exactBase: true };
+  }
 
   let best = 0;
+  let exactBase = false;
 
-  // Whole-phrase exact
-  if (term.norm === qNorm) {
-    return term.isPrimary ? 1.0 : 0.99;
-  }
-
-  // Whole-phrase prefix (typed >= 3)
-  if (qNorm.length >= 3 && term.norm.startsWith(qNorm)) {
+  // Whole base-phrase prefix (typed >= 3)
+  if (qBaseNorm.length >= 3 && term.baseNorm.startsWith(qBaseNorm)) {
     best = Math.max(best, 0.85);
   }
 
-  // Multi-word overlap: query contains full term or term contains full query
-  if (qWords.length > 1 && term.words.length === qWords.length) {
-    const qMax = allowedEdits(qNorm.length);
-    const d = damerauLevenshtein(qNorm, term.norm);
+  // Multi-word base similarity
+  if (qBaseWords.length > 1 && term.baseWords.length === qBaseWords.length) {
+    const qMax = allowedEdits(qBaseNorm.length);
+    const d = damerauLevenshtein(qBaseNorm, term.baseNorm);
     if (d > 0 && d <= qMax) {
-      best = Math.max(best, 1 - d / Math.max(qNorm.length, term.norm.length));
+      best = Math.max(best, 1 - d / Math.max(qBaseNorm.length, term.baseNorm.length));
     }
   }
 
-  // Whole-phrase phonetic match
-  if (qPh && term.phonetic && qPh === term.phonetic && qNorm.length >= 3) {
+  // Whole base-phrase phonetic match
+  if (qBasePh && term.basePhonetic && qBasePh === term.basePhonetic && qBaseNorm.length >= 3) {
     best = Math.max(best, 0.8);
   }
 
-  // Word-by-word comparison (handles single-word query vs multi-word catalog name and vice versa)
-  for (const qw of qWords) {
-    if (!qw) continue;
+  // Word-by-word base comparison (never includes qualifier words)
+  for (const qw of qBaseWords) {
+    if (!qw || QUALIFIER_MAP.has(qw)) continue;
     const qwPh = phoneticKey(qw);
     const maxD = allowedEdits(qw.length);
-    for (let wi = 0; wi < term.words.length; wi++) {
-      const tw = term.words[wi];
-      if (!tw) continue;
+    for (let wi = 0; wi < term.baseWords.length; wi++) {
+      const tw = term.baseWords[wi];
+      if (!tw || QUALIFIER_MAP.has(tw)) continue;
       if (qw === tw) {
-        best = Math.max(best, term.words.length === 1 ? 0.95 : 0.88);
+        exactBase = true;
+        best = Math.max(best, term.baseWords.length === 1 ? 0.96 : 0.88);
         continue;
       }
       if (qw.length >= 3 && tw.startsWith(qw)) {
@@ -569,7 +906,7 @@ function scoreTermPair(
         }
       }
       if (qw.length >= 3 && qwPh.length >= 2) {
-        const twPh = term.wordPhonetics[wi];
+        const twPh = term.baseWordPhonetics[wi];
         if (twPh && qwPh === twPh) {
           best = Math.max(best, 0.8);
         }
@@ -577,7 +914,46 @@ function scoreTermPair(
     }
   }
 
-  return best;
+  return { score: best, exactBase };
+}
+
+function applyQualifierScore(
+  baseScore: number,
+  typedQuals: CanonicalQualifier[],
+  targetQuals: Set<CanonicalQualifier>
+): { score: number; disqualified: boolean; qualMatched: boolean } {
+  if (typedQuals.length === 0) {
+    return { score: baseScore, disqualified: false, qualMatched: false };
+  }
+  let delta = 0;
+  let disqualified = false;
+  let qualMatched = false;
+
+  for (const tq of typedQuals) {
+    if (targetQuals.has(tq)) {
+      delta += 0.25;
+      qualMatched = true;
+    } else {
+      const tGroup = QUALIFIER_GROUP[tq];
+      let conflict = false;
+      for (const cq of targetQuals) {
+        if (cq !== tq && QUALIFIER_GROUP[cq] === tGroup) {
+          conflict = true;
+          break;
+        }
+      }
+      if (conflict) {
+        delta -= 0.5;
+        disqualified = true;
+      }
+    }
+  }
+
+  return {
+    score: baseScore + delta,
+    disqualified,
+    qualMatched,
+  };
 }
 
 function extractTrailingShop(
@@ -594,7 +970,6 @@ function extractTrailingShop(
   const last = tokens[tokens.length - 1].replace(/[,.;:]+$/g, '');
   if (!SHOP_SUFFIX_RE.test(last)) return { cleanedLine: s, shopName: null };
 
-  // Walk back up to 2 extra non-number/non-unit tokens for names like "Khan Store" / "রহিম স্টোর"
   const isBoundary = (tok: string) => {
     const clean = toAsciiDigits(tok.toLowerCase()).replace(/[,.;:]+$/g, '');
     return /\d/.test(clean) || UNIT_AND_NOISE_WORDS.has(clean) || clean === '৳';
@@ -696,63 +1071,150 @@ export function detectBazarItems(
     const qNorm = normalizePhrase(originalTypedName);
     const qLearnNorm = normalizeBazarLearnText(originalTypedName);
     const qIsBn = isBengali(qNorm);
-    const qWords = qNorm.split(' ').filter(Boolean);
-    const qPh = phoneticKey(qNorm);
+    const { baseWords: qBaseWords, qualifiers: qQualifiers } = splitBaseAndQualifiers(qNorm);
+    const qBaseNorm = qBaseWords.join(' ');
+    const qBasePh = qIsBn || !qBaseNorm ? '' : phoneticKey(qBaseNorm);
+    const hasQualifier = qQualifiers.length > 0;
+    const baseQualifierKey = makeBaseQualifierKey(qBaseWords, qQualifiers);
 
-    // Check learned exact/alias hit first
-    const learnedExact = lookupBazarLearned(originalTypedName);
+    // Full-phrase learned mapping wins over base-word ambiguity rule!
+    const learnedExact =
+      lookupBazarLearned(originalTypedName) ||
+      (baseQualifierKey && baseQualifierKey !== qNorm ? lookupBazarLearned(baseQualifierKey) : null);
     const learnedTargetKey = learnedExact
       ? learnedExact.catalogId ||
         `custom::${learnedExact.l1Id || 'others'}::${learnedExact.l2Id || 'other_general'}::${normalizePhrase(learnedExact.nameBn || learnedExact.nameEn || qLearnNorm)}`
       : null;
 
-    const scored: {
+    interface ScoredCandidate {
       target: DictTarget;
+      rawBaseScore: number;
       score: number;
+      exactBase: boolean;
+      exactUnqualifiedPrimary: boolean;
+      disqualified: boolean;
+      qualMatched: boolean;
       learnedBoost: number;
       buyCount: number;
       lastBoughtAt: number;
-    }[] = [];
+    }
+
+    const scored: ScoredCandidate[] = [];
 
     for (const target of dict.targets) {
-      let bestScore = 0;
       const isLearnedHit = Boolean(learnedTargetKey && target.key === learnedTargetKey);
-      if (isLearnedHit) {
-        bestScore = 1.0;
+      let rawBaseScore = 0;
+      let exactBase = false;
+      let exactUnqualifiedPrimary = false;
+      let exactFullTermMatch = false;
+
+      if (qBaseWords.length === 0 && hasQualifier) {
+        // Query is qualifier-only (e.g. "তেল" / "oil"): match items owning that qualifier
+        if (qQualifiers.every((q) => target.qualifiers.has(q))) {
+          rawBaseScore = 0.9;
+          exactBase = true;
+        }
       } else {
         for (const term of target.terms) {
-          const s = scoreTermPair(qNorm, qWords, qPh, qIsBn, term);
-          if (s > bestScore) bestScore = s;
-          if (bestScore >= 1.0) break;
+          if (term.norm === qNorm && term.isPrimary && !qIsBn && term.qualifiers.length === 0) {
+            exactUnqualifiedPrimary = true;
+          }
+          if (term.norm === qNorm && qIsBn && term.isPrimary && term.qualifiers.length === 0) {
+            exactUnqualifiedPrimary = true;
+          }
+          if (term.norm === qNorm) {
+            exactFullTermMatch = true;
+          }
+          const res = scoreBaseTermPair(qBaseNorm, qBaseWords, qBasePh, qIsBn, term);
+          if (res.score > rawBaseScore) {
+            rawBaseScore = res.score;
+          }
+          if (res.exactBase) exactBase = true;
         }
       }
 
-      if (bestScore <= 0 && !isLearnedHit) continue;
+      if (rawBaseScore <= 0 && !isLearnedHit) continue;
+
+      // Exact full-term qualifier check + bonus/penalty
+      const { score: qualAdjusted, disqualified, qualMatched } =
+        qBaseWords.length === 0 && hasQualifier
+          ? { score: rawBaseScore, disqualified: false, qualMatched: true }
+          : applyQualifierScore(rawBaseScore, qQualifiers, target.qualifiers);
+
+      // Small tie-breaker when full phrase matched verbatim (e.g. "kacha morich" exact phrase)
+      const finalScore = isLearnedHit
+        ? 1.5
+        : qualAdjusted + (exactFullTermMatch && !disqualified ? 0.02 : 0);
 
       const meta = metaMap[target.key];
       scored.push({
         target,
-        score: bestScore,
+        rawBaseScore,
+        score: finalScore,
+        exactBase,
+        exactUnqualifiedPrimary,
+        disqualified,
+        qualMatched,
         learnedBoost: isLearnedHit ? 1 : 0,
         buyCount: meta?.buyCount || 0,
         lastBoughtAt: meta?.lastBoughtAt || 0,
       });
     }
 
-    // Rank by: learned mapping (highest), match score, buy frequency, recency, catalog order
+    // Rank: learned mapping first, never put disqualified items above eligible ones,
+    // then qualifier match, score, buy frequency, recency, catalog order.
     scored.sort((a, b) => {
       if (b.learnedBoost !== a.learnedBoost) return b.learnedBoost - a.learnedBoost;
+      if (a.disqualified !== b.disqualified) return a.disqualified ? 1 : -1;
+      if (b.qualMatched !== a.qualMatched && Math.abs(b.score - a.score) < 0.3) {
+        return b.qualMatched ? 1 : -1;
+      }
       if (Math.abs(b.score - a.score) > 0.001) return b.score - a.score;
       if (b.buyCount !== a.buyCount) return b.buyCount - a.buyCount;
       if (b.lastBoughtAt !== a.lastBoughtAt) return b.lastBoughtAt - a.lastBoughtAt;
       return a.target.order - b.target.order;
     });
 
-    // Top 3 unique suggestions; if fewer than 3 matched, top up with capped bigram similarity
-    // (never >= 0.7, so it never triggers an auto-correction for unknown words).
+    // Check ambiguity:
+    // If typed text has NO qualifier (and isn't just a qualifier word itself like "তেল"),
+    // and 2+ catalog items share the same base word (and no single item is an exact
+    // unqualified primary match like "tomato"), mark ambiguous = true.
+    let isAmbiguous = false;
+    let ambiguousCandidates: ScoredCandidate[] = [];
+    if (!hasQualifier && qBaseWords.length > 0) {
+      const hasExactUnqualified = scored.some(
+        (s) => s.exactUnqualifiedPrimary && s.target.qualifiers.size === 0
+      );
+      if (!hasExactUnqualified) {
+        const sharedKeys = new Set<string>();
+        for (const bw of qBaseWords) {
+          const owners = dict.baseOwners.get(bw);
+          if (owners && owners.size >= 2) {
+            for (const k of owners) sharedKeys.add(k);
+          }
+        }
+        if (sharedKeys.size >= 2) {
+          ambiguousCandidates = scored.filter(
+            (s) => sharedKeys.has(s.target.key) && s.exactBase && !s.disqualified
+          );
+          if (ambiguousCandidates.length >= 2) {
+            isAmbiguous = true;
+          }
+        }
+      }
+    }
+
+    // Build suggestion list (up to 4 exact variants when ambiguous, else top 3 unique)
+    const maxSug = isAmbiguous ? 4 : 3;
     const suggestions: BazarSuggestion[] = [];
     const seenSug = new Set<string>();
-    for (const s of scored) {
+    const suggestionPool = isAmbiguous ? ambiguousCandidates : scored;
+
+    for (const s of suggestionPool) {
+      // Never offer a disqualified item as the top suggestion
+      if (s.disqualified && suggestions.length === 0 && scored.some((x) => !x.disqualified)) {
+        continue;
+      }
       if (seenSug.has(s.target.key)) continue;
       seenSug.add(s.target.key);
       suggestions.push({
@@ -762,19 +1224,19 @@ export function detectBazarItems(
         nameBn: s.target.nameBn,
         nameEn: s.target.nameEn,
         defaultUnit: s.target.defaultUnit,
-        score: Math.round(s.score * 100) / 100,
+        score: Math.round(Math.max(0, Math.min(1, s.score)) * 100) / 100,
       });
-      if (suggestions.length >= 3) break;
+      if (suggestions.length >= maxSug) break;
     }
 
-    if (suggestions.length < 3 && qNorm.length >= 2) {
+    if (!isAmbiguous && suggestions.length < 3 && qBaseNorm.length >= 2) {
       const near: { target: DictTarget; sim: number; buyCount: number; lastBoughtAt: number }[] = [];
       for (const target of dict.targets) {
         if (seenSug.has(target.key)) continue;
         let maxSim = 0;
         for (const term of target.terms) {
-          if (term.isBn !== qIsBn) continue;
-          const sim = bigramScore(qNorm, term.norm);
+          if (term.isBn !== qIsBn || !term.baseNorm) continue;
+          const sim = bigramScore(qBaseNorm, term.baseNorm);
           if (sim > maxSim) maxSim = sim;
         }
         if (maxSim > 0) {
@@ -795,7 +1257,7 @@ export function detectBazarItems(
           a.target.order - b.target.order
       );
       for (const n of near) {
-        if (suggestions.length >= 3) break;
+        if (suggestions.length >= maxSug) break;
         if (seenSug.has(n.target.key)) continue;
         seenSug.add(n.target.key);
         suggestions.push({
@@ -810,11 +1272,35 @@ export function detectBazarItems(
       }
     }
 
-    const best = scored[0];
-    const accepted = Boolean(best && (best.learnedBoost > 0 || best.score >= 0.7));
+    // Determine best candidate (if ambiguous, only preselect via learned or history weight!)
+    const eligible = scored.filter((s) => !s.disqualified);
+    const topEligible = eligible[0];
 
-    if (accepted && best) {
-      const target = best.target;
+    let chosen: ScoredCandidate | null = null;
+    let needsChoice = false;
+
+    if (isAmbiguous) {
+      const learnedHit = ambiguousCandidates.find((s) => s.learnedBoost > 0);
+      if (learnedHit) {
+        chosen = learnedHit;
+      } else {
+        const withHistory = [...ambiguousCandidates]
+          .filter((s) => s.buyCount > 0 || s.lastBoughtAt > 0)
+          .sort((a, b) => b.buyCount - a.buyCount || b.lastBoughtAt - a.lastBoughtAt);
+        if (withHistory.length > 0) {
+          chosen = withHistory[0];
+        } else {
+          // Do NOT auto-pick by fuzzy score — user must choose a chip.
+          chosen = null;
+          needsChoice = true;
+        }
+      }
+    } else if (topEligible && (topEligible.learnedBoost > 0 || topEligible.rawBaseScore >= 0.7)) {
+      chosen = topEligible;
+    }
+
+    if (chosen) {
+      const target = chosen.target;
       const meta = target.catalogId ? metaMap[target.catalogId] : metaMap[target.key];
       const qty = userQty ?? meta?.lastQty ?? 1;
       const unit: BazarUnit = userUnit ?? meta?.lastUnit ?? target.defaultUnit ?? 'pcs';
@@ -854,7 +1340,39 @@ export function detectBazarItems(
         corrected,
         originalText: originalTypedName,
         suggestions,
-        confidence: Math.round(best.score * 100) / 100,
+        confidence: Math.round(Math.min(1, chosen.rawBaseScore + (chosen.qualMatched ? 0.25 : 0)) * 100) / 100,
+        ambiguous: isAmbiguous,
+        needsChoice: false,
+        baseQualifierKey,
+        hasQualifier,
+      };
+      item.isDuplicate = isDuplicateInActiveList(item, activeList);
+      results.push(item);
+    } else if (isAmbiguous && needsChoice) {
+      const fallback = getFallbackGroup(opts.catalog);
+      const display = toTitleCase(originalTypedName);
+      const item: BazarOfflineItem = {
+        raw: rawLine,
+        name: display,
+        nameText: originalTypedName,
+        nameBn: display,
+        nameEn: display,
+        qty: userQty !== null ? Math.round(userQty * 1000) / 1000 : 1,
+        unit: userUnit ?? 'pcs',
+        price: userPrice,
+        shopName: shopName || null,
+        catalogId: undefined,
+        l1Id: suggestions[0]?.l1Id || fallback.l1Id,
+        l2Id: suggestions[0]?.l2Id || fallback.l2Id,
+        isNew: false,
+        corrected: false,
+        originalText: originalTypedName,
+        suggestions,
+        confidence: 0,
+        ambiguous: true,
+        needsChoice: true,
+        baseQualifierKey,
+        hasQualifier: false,
       };
       item.isDuplicate = isDuplicateInActiveList(item, activeList);
       results.push(item);
@@ -879,7 +1397,11 @@ export function detectBazarItems(
         corrected: false,
         originalText: originalTypedName,
         suggestions,
-        confidence: best ? Math.round(best.score * 100) / 100 : 0,
+        confidence: topEligible ? Math.round(Math.max(0, topEligible.rawBaseScore) * 100) / 100 : 0,
+        ambiguous: false,
+        needsChoice: false,
+        baseQualifierKey,
+        hasQualifier,
       };
       item.isDuplicate = isDuplicateInActiveList(item, activeList);
       results.push(item);

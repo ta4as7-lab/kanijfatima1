@@ -134,9 +134,9 @@ body {
 }
 
 .report-return-link {
-  color: #0f766e;
-  background: #f0fdfa;
-  border: 1px solid #99f6e4;
+  color: #1e3a5f;
+  background: #eef4fb;
+  border: 1px solid #bfd0e6;
   border-radius: 8px;
   padding: 4px 9px;
   font-weight: 700;
@@ -144,7 +144,7 @@ body {
 }
 
 .report-return-link:hover {
-  background: #ccfbf1;
+  background: #dce8f5;
 }
 
 .report-return-note {
@@ -236,7 +236,7 @@ body {
 .report-long-toggle input {
   width: 16px;
   height: 16px;
-  accent-color: #0f766e;
+  accent-color: #1e3a5f;
   margin: 0;
   flex-shrink: 0;
 }
@@ -255,7 +255,7 @@ body {
 }
 
 .report-save-btn {
-  background: #0f766e;
+  background: #1e3a5f;
   color: #ffffff;
   border: none;
   border-radius: 10px;
@@ -270,7 +270,7 @@ body {
 }
 
 .report-save-btn:hover:not(:disabled) {
-  background: #0d625b;
+  background: #162d4a;
 }
 
 .report-save-btn:disabled {
@@ -339,9 +339,9 @@ body {
 }
 
 .report-status-box.info {
-  background: #f0fdfa;
-  border: 1px solid #99f6e4;
-  color: #0f766e;
+  background: #eef4fb;
+  border: 1px solid #bfd0e6;
+  color: #1e3a5f;
 }
 
 .report-status-box.warn {
@@ -365,14 +365,14 @@ body {
 .report-progress-track {
   width: 100%;
   height: 7px;
-  background: #ccfbf1;
+  background: #dce8f5;
   border-radius: 999px;
   overflow: hidden;
 }
 
 .report-progress-fill {
   height: 100%;
-  background: #0f766e;
+  background: #1e3a5f;
   transition: width 160ms ease;
 }
 
@@ -495,7 +495,7 @@ body {
   margin: 0;
   font-size: 12.5px;
   font-weight: 600;
-  color: #0f766e;
+  color: #1e3a5f;
 }
 
 .report-ready-pill {
@@ -637,7 +637,7 @@ body {
   gap: 14px;
   padding-bottom: 12px;
   margin-bottom: 14px;
-  border-bottom: 2.5px solid #0f766e;
+  border-bottom: 2.5px solid #1e3a5f;
   break-inside: avoid;
   page-break-inside: avoid;
   break-after: avoid;
@@ -656,9 +656,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: #fff8eb;
+  background: #eef7ff;
   color: #0f172a;
-  border: 1.5px solid #e87503;
+  border: 1.5px solid #4aa8e8;
   border-radius: 7px;
   padding: 4px 10px 3px 8px;
   font-family: "Noto Sans Bengali", system-ui, sans-serif;
@@ -702,7 +702,7 @@ body {
   font-size: 13px;
   font-weight: 600;
   line-height: 1.4;
-  color: #0f766e;
+  color: #1e3a5f;
 }
 
 .report-generated-meta {
@@ -743,8 +743,8 @@ body {
 }
 
 .report-document .card.highlight {
-  background: #ecfdf5;
-  border-color: #6ee7b7;
+  background: #eef4fb;
+  border-color: #bfd0e6;
 }
 
 .report-my-cost-banner {
@@ -842,7 +842,7 @@ body {
 .report-section-sub {
   font-size: 12px;
   font-weight: 600;
-  color: #0f766e;
+  color: #1e3a5f;
   flex-shrink: 0;
 }
 
@@ -972,11 +972,11 @@ body {
 }
 
 .report-document tr.totals td {
-  background: #ecfdf5 !important;
+  background: #eef4fb !important;
   color: #0f172a;
   font-weight: 700;
-  border-top: 1.5px solid #0f766e;
-  border-bottom: 1.5px solid #0f766e;
+  border-top: 1.5px solid #1e3a5f;
+  border-bottom: 1.5px solid #1e3a5f;
 }
 
 .report-document tr.shop-group-row td {
@@ -1000,7 +1000,7 @@ body {
   margin-bottom: 10px;
   padding: 8px 14px;
   border-radius: 8px;
-  background: #0f766e;
+  background: #1e3a5f;
   color: #ffffff;
   display: flex;
   justify-content: space-between;

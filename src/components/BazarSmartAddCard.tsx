@@ -10,7 +10,11 @@ import {
   ResolvedBazarCatalog,
 } from '../utils/bazarCatalog';
 import { getBazarNodeEmoji } from '../utils/emoji';
-import { learnBazarAlias, learnBazarItem } from '../utils/bazarLearn';
+import {
+  isSharedBazarBaseWord,
+  learnBazarAlias,
+  learnBazarItem,
+} from '../utils/bazarLearn';
 import {
   BazarOfflineItem,
   BazarSuggestion,
@@ -139,9 +143,13 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
     const o = overrides[index] && overrides[index].forRaw === rawKey ? overrides[index] : undefined;
     const suggestions = item.suggestions || [];
 
-    // Resolve default selected suggestion (if item matched catalog/learned)
-    const defaultSug: BazarSuggestion | null = !item.isNew
-      ? suggestions[0] || {
+    // Resolve default selected suggestion:
+    // For ambiguous rows with needsChoice=true, preselect NOTHING until user picks a chip.
+    let defaultSug: BazarSuggestion | null = null;
+    if (!item.isNew && !item.needsChoice) {
+      defaultSug =
+        (item.catalogId ? suggestions.find((s) => s.catalogId === item.catalogId) : undefined) ||
+        suggestions[0] || {
           catalogId: item.catalogId,
           l1Id: item.l1Id || 'others',
           l2Id: item.l2Id || 'other_general',
@@ -149,8 +157,8 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
           nameEn: item.nameEn || item.name,
           defaultUnit: item.unit || 'pcs',
           score: item.confidence || 0,
-        }
-      : null;
+        };
+    }
 
     let selectedSug: BazarSuggestion | null = defaultSug;
     if (o?.selectedKey === CUSTOM) {
@@ -165,7 +173,6 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
     const metaKey = selectedSug?.catalogId;
     const meta = metaKey ? bazarItemMeta[metaKey] : undefined;
 
-    // Did user explicitly type a unit in the raw text?
     const rawLower = (item.raw || '').toLowerCase();
     const typedUnitPresent =
       /\b(kg|kgs|kilo|g|gm|gms|gram|l|ltr|liter|litre|ml|pcs|pc|piece|hali|dozen|doz|packet|pkt|bundle|bdl)\b/i.test(
@@ -184,7 +191,8 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
     const parsedQty = parseNumericInput(qtyText);
     const qty = Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 0;
 
-    const priceText = o?.price ?? (item.price !== null && item.price !== undefined ? String(item.price) : '');
+    const priceText =
+      o?.price ?? (item.price !== null && item.price !== undefined ? String(item.price) : '');
     const parsedPrice = priceText.trim() === '' ? NaN : parseNumericInput(priceText);
     const price = Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : undefined;
 
@@ -199,9 +207,10 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
     const l1Id = selectedSug?.l1Id || item.l1Id || 'others';
     const l2Id = selectedSug?.l2Id || item.l2Id || 'other_general';
     const catalogId = selectedSug?.catalogId;
-    const selectedKey = selectedSug ? suggestionKey(selectedSug) : CUSTOM;
+    const needsChoice = Boolean(item.needsChoice && !o?.selectedKey);
+    const selectedKey = needsChoice ? '' : selectedSug ? suggestionKey(selectedSug) : CUSTOM;
     const isUserChanged = Boolean(o?.userChanged);
-    const isNew = !selectedSug;
+    const isNew = !needsChoice && !selectedSug;
     const originalText = item.originalText || item.nameText || item.name;
     const showCorrected = Boolean(
       selectedSug &&
@@ -209,6 +218,7 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
           ? originalText.trim().toLowerCase() !== name.trim().toLowerCase()
           : item.corrected)
     );
+    const chipLimit = item.ambiguous ? 4 : 3;
 
     return {
       index,
@@ -233,11 +243,13 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
       isNew,
       isUserChanged,
       showCorrected,
+      needsChoice,
+      chipLimit,
     };
   });
 
   const visibleRows = rows.filter((r) => !removed[r.index]);
-  const blocking = visibleRows.filter((r) => r.qty <= 0);
+  const blocking = visibleRows.filter((r) => r.qty <= 0 || r.needsChoice);
   const canAdd = visibleRows.length > 0 && blocking.length === 0;
 
   const handleSelectChip = (rowIndex: number, sug: BazarSuggestion, typedUnitPresent: boolean) => {
@@ -253,7 +265,7 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
 
   const handleAdd = () => {
     if (!canAdd) return;
-    // Learn from every confirmed Smart Add row (weight 3 when user changed suggestion).
+    // Learn from every confirmed Smart Add row (weight 3 when user changed/picked a variant).
     for (const r of visibleRows) {
       const weight = r.isUserChanged ? 3 : 1;
       const learnPayload = {
@@ -265,11 +277,20 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
         nameEn: r.nameEn,
         unit: r.unit,
       };
-      learnBazarItem(r.originalText, learnPayload, weight);
+      const isExplicitPick = r.isUserChanged;
+      learnBazarItem(r.originalText, learnPayload, weight, {
+        explicitPhrase: isExplicitPick,
+        baseQualifierKey: r.item.baseQualifierKey,
+      });
       if (r.originalText && r.selectedSug) {
         const canonical = isEn ? r.nameEn || r.nameBn : r.nameBn || r.nameEn;
-        if (r.originalText.trim().toLowerCase() !== canonical.trim().toLowerCase()) {
-          learnBazarAlias(r.originalText, r.nameEn || r.nameBn);
+        if (
+          r.originalText.trim().toLowerCase() !== canonical.trim().toLowerCase() &&
+          (isExplicitPick || !isSharedBazarBaseWord(r.originalText))
+        ) {
+          learnBazarAlias(r.originalText, r.nameEn || r.nameBn, {
+            explicitPhrase: isExplicitPick,
+          });
         }
       }
     }
@@ -300,16 +321,21 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
       {visibleRows.map((r) => (
         <div
           key={r.index}
-          className="rounded-[14px] bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] p-2.5 space-y-2"
+          className={`rounded-[14px] bg-white dark:bg-[#1C1923] border p-2.5 space-y-2 ${
+            r.needsChoice
+              ? 'border-amber-400 dark:border-amber-600'
+              : 'border-[#ECECF1] dark:border-[#2A2536]'
+          }`}
         >
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-base shrink-0" aria-hidden="true">
-              {getBazarNodeEmoji(r.l1Id, r.l2Id, r.catalogId)}
+              {r.needsChoice ? '🛒' : getBazarNodeEmoji(r.l1Id, r.l2Id, r.catalogId)}
             </span>
             <select
               value={r.selectedKey}
               onChange={(e) => {
                 const val = e.target.value;
+                if (!val) return;
                 if (val === CUSTOM) {
                   patch(r.index, {
                     selectedKey: CUSTOM,
@@ -324,6 +350,11 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
               aria-label={isEn ? 'Matched item' : 'মিলে যাওয়া আইটেম'}
               className="flex-1 min-w-0 min-h-[38px] rounded-[10px] border border-[#ECECF1] dark:border-[#2A2536] bg-[#F6F6F8] dark:bg-[#121018] px-2 text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5] truncate"
             >
+              {r.needsChoice && (
+                <option value="">
+                  {isEn ? 'Several match, please choose' : 'একাধিক আছে, বাছুন'}
+                </option>
+              )}
               {r.suggestions.map((s) => {
                 const k = suggestionKey(s);
                 const l2 = catalog.l2Map.get(s.l2Id);
@@ -348,9 +379,14 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
             </button>
           </div>
 
-          {/* Corrected / New / Shop badges */}
-          {(r.showCorrected || r.isNew || r.item.shopName) && (
+          {/* Ambiguity / Corrected / New / Shop badges */}
+          {(r.needsChoice || r.showCorrected || r.isNew || r.item.shopName) && (
             <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+              {r.needsChoice && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-300 font-bold">
+                  {isEn ? 'Several match, please choose' : 'একাধিক আছে, বাছুন'}
+                </span>
+              )}
               {r.showCorrected && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold">
                   {isEn ? 'Corrected' : 'ঠিক করা হয়েছে'}
@@ -374,12 +410,12 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
             </div>
           )}
 
-          {/* Top 3 suggestion chips + More chip */}
+          {/* Variant / suggestion chips (up to 4 when ambiguous, else 3) + More chip */}
           {(r.suggestions.length > 0 || onOpenMoreSearch) && (
             <div className="flex flex-wrap items-center gap-1.5">
-              {r.suggestions.slice(0, 3).map((s) => {
+              {r.suggestions.slice(0, r.chipLimit).map((s) => {
                 const k = suggestionKey(s);
-                const selected = r.selectedKey === k;
+                const selected = !r.needsChoice && r.selectedKey === k;
                 const chipLabel = isEn ? s.nameEn : s.nameBn;
                 return (
                   <button
@@ -436,7 +472,9 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
               ))}
             </select>
             <div className="relative flex-1 min-w-0">
-              <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs font-bold text-[#E2136E] dark:text-[#FF4D94]">৳</span>
+              <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs font-bold text-[#E2136E] dark:text-[#FF4D94]">
+                ৳
+              </span>
               <input
                 type="text"
                 inputMode="decimal"
@@ -455,6 +493,11 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
                 <AlertTriangle className="w-3.5 h-3.5" />
                 {isEn ? 'Enter the quantity' : 'পরিমাণ দিন'}
               </span>
+            ) : r.needsChoice ? (
+              <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                {isEn ? 'Several match, please choose' : 'একাধিক আছে, বাছুন'}
+              </span>
             ) : !r.isNew ? (
               <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -463,10 +506,14 @@ export const BazarSmartAddCard: React.FC<BazarSmartAddCardProps> = ({
             ) : (
               <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
                 <AlertTriangle className="w-3.5 h-3.5" />
-                {isEn ? 'Not in catalog — will be added as a new item' : 'ক্যাটালগে নেই — নতুন আইটেম হিসেবে যোগ হবে'}
+                {isEn
+                  ? 'Not in catalog — will be added as a new item'
+                  : 'ক্যাটালগে নেই — নতুন আইটেম হিসেবে যোগ হবে'}
               </span>
             )}
-            {r.price ? <span className="ml-2 text-[#7A8190]">{formatTaka(r.price, { lang })}</span> : null}
+            {r.price ? (
+              <span className="ml-2 text-[#7A8190]">{formatTaka(r.price, { lang })}</span>
+            ) : null}
           </div>
         </div>
       ))}

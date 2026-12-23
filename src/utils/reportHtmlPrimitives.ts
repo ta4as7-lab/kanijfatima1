@@ -193,11 +193,11 @@ export function renderDailyBarChartSvg(
     const h = d.amount > 0 ? Math.max(4, (d.amount / maxAmt) * chartH) : 2;
     const y = chartBottom - h;
     const isPeak = d.day === peakDay && d.amount > 0;
-    const fill = d.amount > 0 ? (isPeak ? '#0F766E' : '#14B8A6') : '#E2E8F0';
+    const fill = d.amount > 0 ? (isPeak ? '#1E3A5F' : '#14B8A6') : '#E2E8F0';
     nodes += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${fill}" />`;
     if (isPeak) {
       const lx = Math.min(svgW - 42, Math.max(42, x + barW / 2));
-      nodes += `<text x="${lx.toFixed(1)}" y="${Math.max(12, y - 5).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#0F766E" font-family="Noto Sans Bengali, system-ui, sans-serif" letter-spacing="0">${escapeHtml(formatTaka(d.amount, { lang }))}</text>`;
+      nodes += `<text x="${lx.toFixed(1)}" y="${Math.max(12, y - 5).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#1E3A5F" font-family="Noto Sans Bengali, system-ui, sans-serif" letter-spacing="0">${escapeHtml(formatTaka(d.amount, { lang }))}</text>`;
     }
     if (d.day === 1 || d.day % 5 === 0 || d.day === dailyTotals.length) {
       const cx = x + barW / 2;

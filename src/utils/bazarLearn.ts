@@ -21,11 +21,53 @@ export interface BazarLearnStore {
   aliases: Record<string, string>;
 }
 
+export interface LearnBazarOptions {
+  /** True when the user explicitly typed this exact phrase and selected a variant chip. */
+  explicitPhrase?: boolean;
+  /** Optional base+qualifier combination key to store alongside the full phrase. */
+  baseQualifierKey?: string;
+}
+
 const BN_DIGITS = '০১২৩৪৫৬৭৮৯';
 const EMPTY_STORE: BazarLearnStore = { words: {}, aliases: {} };
 
+// Minimal qualifier strip list for detecting shared bare base words in bazarLearn
+// (kept self-contained so bazarLearn has zero circular dependency on bazarOffline).
+const QUALIFIER_TOKENS = new Set(
+  [
+    'pata', 'patta', 'paata', 'leaf', 'leaves', 'পাতা',
+    'gura', 'guro', 'gora', 'powder', 'গুঁড়া', 'গুড়া', 'গুঁড়ো', 'গুড়ো',
+    'gota', 'whole', 'dana', 'গোটা', 'দানা',
+    'kacha', 'kancha', 'kaca', 'raw', 'green', 'কাঁচা', 'কাচা',
+    'pakka', 'paka', 'ripe', 'পাকা',
+    'shukna', 'sukna', 'dry', 'dried', 'শুকনা', 'শুকনো',
+    'bhaja', 'vaja', 'fried', 'ভাজা',
+    'tel', 'oil', 'তেল', 'তৈল',
+    'bata', 'paste', 'বাটা',
+    'sauce', 'ketchup', 'সস',
+    'mishti', 'misti', 'sweet', 'মিষ্টি',
+    'tok', 'sour', 'টক',
+    'torol', 'liquid', 'তরল',
+    'lal', 'red', 'লাল',
+    'kalo', 'black', 'কালো',
+    'murgir', 'hasher', 'haser', 'koyeler', 'duck', 'quail', 'মুরগির', 'হাঁসের', 'কোয়েলের',
+    'broiler', 'broilar', 'sonali', 'shonali', 'deshi', 'desi', 'ব্রয়লার', 'সোনালী', 'দেশি',
+    'sorisha', 'shorisha', 'mustard', 'soyabin', 'soybean', 'olive', 'palm', 'সরিষার', 'সয়াবিন', 'অলিভ', 'পাম',
+    'akher', 'khejurer', 'date', 'sugarcane', 'আখের', 'খেজুরের',
+  ].map((w) => normalizeBazarSearchText(w))
+);
+
+// Known Banglish spelling equivalents that share the same catalog base concept.
+const SHARED_EXTRA_BASE: Record<string, string[]> = {
+  coriander_leaves: ['dhoniya', 'dhonia', 'dhone', 'coriander', 'ধনিয়া', 'ধনে'],
+  coriander_powder: ['dhoniya', 'dhonia', 'dhone', 'coriander', 'ধনিয়া', 'ধনে'],
+  green_chili: ['morich', 'chili', 'chilli', 'মরিচ'],
+  chili_powder: ['morich', 'chili', 'chilli', 'মরিচ'],
+};
+
 let learnVersion = 0;
 let memoryStore: BazarLearnStore | null = null;
+let sharedBaseWordCache: Set<string> | null = null;
 
 export function getBazarLearnVersion(): number {
   return learnVersion;
@@ -39,6 +81,45 @@ export function normalizeBazarLearnText(raw: string): string {
     .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function getSharedBaseWords(): Set<string> {
+  if (sharedBaseWordCache) return sharedBaseWordCache;
+  const owners = new Map<string, Set<string>>();
+  const addOwner = (raw: string, id: string) => {
+    const norm = normalizeBazarLearnText(raw);
+    if (!norm) return;
+    for (const w of norm.split(' ')) {
+      if (!w || w.length < 2 || QUALIFIER_TOKENS.has(w)) continue;
+      let set = owners.get(w);
+      if (!set) {
+        set = new Set<string>();
+        owners.set(w, set);
+      }
+      set.add(id);
+    }
+  };
+  for (const node of BUILTIN_L3) {
+    addOwner(node.nameBn, node.id);
+    addOwner(node.nameEn, node.id);
+    for (const a of node.aliases || []) addOwner(a, node.id);
+    const extra = SHARED_EXTRA_BASE[node.id];
+    if (extra) {
+      for (const e of extra) addOwner(e, node.id);
+    }
+  }
+  const shared = new Set<string>();
+  for (const [w, set] of owners) {
+    if (set.size >= 2) shared.add(w);
+  }
+  sharedBaseWordCache = shared;
+  return shared;
+}
+
+export function isSharedBazarBaseWord(raw: string): boolean {
+  const norm = normalizeBazarLearnText(raw);
+  if (!norm || norm.includes(' ')) return false;
+  return getSharedBaseWords().has(norm);
 }
 
 function cloneEmpty(): BazarLearnStore {
@@ -105,13 +186,16 @@ function writeStore(store: BazarLearnStore): void {
   }
 }
 
-function isSameTarget(a: BazarLearnedEntry, b: {
-  catalogId?: string;
-  l1Id: string;
-  l2Id: string;
-  nameBn?: string;
-  nameEn?: string;
-}): boolean {
+function isSameTarget(
+  a: BazarLearnedEntry,
+  b: {
+    catalogId?: string;
+    l1Id: string;
+    l2Id: string;
+    nameBn?: string;
+    nameEn?: string;
+  }
+): boolean {
   if (a.catalogId && b.catalogId) return a.catalogId === b.catalogId;
   if (a.catalogId || b.catalogId) return false;
   return (
@@ -119,6 +203,66 @@ function isSameTarget(a: BazarLearnedEntry, b: {
     a.l2Id === b.l2Id &&
     normalizeBazarLearnText(a.nameBn) === normalizeBazarLearnText(b.nameBn || b.nameEn || '')
   );
+}
+
+function upsertWord(
+  store: BazarLearnStore,
+  key: string,
+  item: {
+    catalogId?: string;
+    l1Id: string;
+    l2Id: string;
+    nameBn: string;
+    nameEn: string;
+    unit?: BazarUnit;
+  },
+  safeWeight: number,
+  now: number
+): void {
+  const prev = store.words[key];
+  if (!prev) {
+    store.words[key] = {
+      catalogId: item.catalogId,
+      l1Id: item.l1Id || 'others',
+      l2Id: item.l2Id || 'other_general',
+      nameBn: item.nameBn,
+      nameEn: item.nameEn,
+      unit: item.unit,
+      count: safeWeight,
+      lastUsed: now,
+    };
+  } else if (isSameTarget(prev, item)) {
+    store.words[key] = {
+      ...prev,
+      catalogId: item.catalogId ?? prev.catalogId,
+      nameBn: item.nameBn || prev.nameBn,
+      nameEn: item.nameEn || prev.nameEn,
+      unit: item.unit ?? prev.unit,
+      count: prev.count + safeWeight,
+      lastUsed: now,
+    };
+  } else {
+    // Newer choice: halve the old count so updated preferences win over stale ones.
+    const halved = Math.floor(prev.count / 2);
+    if (safeWeight >= halved || safeWeight >= 3) {
+      store.words[key] = {
+        catalogId: item.catalogId,
+        l1Id: item.l1Id || 'others',
+        l2Id: item.l2Id || 'other_general',
+        nameBn: item.nameBn,
+        nameEn: item.nameEn,
+        unit: item.unit,
+        count: Math.max(safeWeight, halved > 0 && safeWeight >= 3 ? halved + 1 : safeWeight),
+        lastUsed: now,
+      };
+    } else {
+      store.words[key] = {
+        ...prev,
+        count: Math.max(1, halved),
+        lastUsed: now,
+      };
+    }
+  }
 }
 
 export function learnBazarItem(
@@ -132,72 +276,56 @@ export function learnBazarItem(
     nameEn?: string;
     unit?: BazarUnit;
   },
-  weight = 1
+  weight = 1,
+  options?: LearnBazarOptions
 ): void {
   const key = normalizeBazarLearnText(typedText);
   if (!key || /^\d+(\.\d+)?$/.test(key)) return;
+
+  // Never store a bare shared base word (e.g. "dhoniya") from passive/qualified saves.
+  // Only store it when the user explicitly picked a variant for that exact phrase.
+  if (!options?.explicitPhrase && isSharedBazarBaseWord(key)) return;
+
   const safeWeight = Number.isFinite(weight) && weight > 0 ? Math.round(weight) : 1;
   const nameBn = (item.nameBn || item.name || item.nameEn || typedText).trim();
   const nameEn = (item.nameEn || item.name || item.nameBn || typedText).trim();
   if (!nameBn && !nameEn) return;
 
-  const store = readStore();
-  const prev = store.words[key];
-  const now = Date.now();
+  const payload = {
+    catalogId: item.catalogId,
+    l1Id: item.l1Id || 'others',
+    l2Id: item.l2Id || 'other_general',
+    nameBn,
+    nameEn,
+    unit: item.unit,
+  };
 
-  if (!prev) {
-    store.words[key] = {
-      catalogId: item.catalogId,
-      l1Id: item.l1Id || 'others',
-      l2Id: item.l2Id || 'other_general',
-      nameBn,
-      nameEn,
-      unit: item.unit,
-      count: safeWeight,
-      lastUsed: now,
-    };
-  } else if (isSameTarget(prev, { catalogId: item.catalogId, l1Id: item.l1Id, l2Id: item.l2Id, nameBn, nameEn })) {
-    store.words[key] = {
-      ...prev,
-      catalogId: item.catalogId ?? prev.catalogId,
-      nameBn: nameBn || prev.nameBn,
-      nameEn: nameEn || prev.nameEn,
-      unit: item.unit ?? prev.unit,
-      count: prev.count + safeWeight,
-      lastUsed: now,
-    };
-  } else {
-    // Newer choice: halve the old count so updated preferences win over stale ones.
-    const halved = Math.floor(prev.count / 2);
-    if (safeWeight >= halved || safeWeight >= 3) {
-      store.words[key] = {
-        catalogId: item.catalogId,
-        l1Id: item.l1Id || 'others',
-        l2Id: item.l2Id || 'other_general',
-        nameBn,
-        nameEn,
-        unit: item.unit,
-        count: Math.max(safeWeight, halved > 0 && safeWeight >= 3 ? halved + 1 : safeWeight),
-        lastUsed: now,
-      };
-    } else {
-      store.words[key] = {
-        ...prev,
-        count: Math.max(1, halved),
-        lastUsed: now,
-      };
+  const store = readStore();
+  const now = Date.now();
+  upsertWord(store, key, payload, safeWeight, now);
+
+  if (options?.baseQualifierKey) {
+    const bqKey = normalizeBazarLearnText(options.baseQualifierKey);
+    if (bqKey && bqKey !== key && !isSharedBazarBaseWord(bqKey)) {
+      upsertWord(store, bqKey, payload, safeWeight, now);
     }
   }
 
   writeStore(store);
 }
 
-export function learnBazarAlias(typedWord: string, canonicalWord: string): void {
+export function learnBazarAlias(
+  typedWord: string,
+  canonicalWord: string,
+  options?: { explicitPhrase?: boolean }
+): void {
   const from = normalizeBazarLearnText(typedWord);
   const to = normalizeBazarLearnText(canonicalWord);
   if (!from || !to || from === to) return;
   if (/^\d+(\.\d+)?$/.test(from)) return;
   if (/[\u0980-\u09FF]/.test(from)) return; // never auto-alias Bengali-script words
+  // Never alias a bare shared base word to a single item implicitly.
+  if (!options?.explicitPhrase && isSharedBazarBaseWord(from)) return;
   const store = readStore();
   // Move key to end for basic LRU order
   delete store.aliases[from];
@@ -248,6 +376,8 @@ export function bootstrapBazarLearn(
   ) => {
     const key = normalizeBazarLearnText(rawText || '');
     if (!key || /^\d+(\.\d+)?$/.test(key)) return;
+    // Never seed a bare shared base word to a single item during bootstrap.
+    if (isSharedBazarBaseWord(key)) return;
     const existing = store.words[key];
     if (existing && existing.count >= seedCount) return;
     store.words[key] = {

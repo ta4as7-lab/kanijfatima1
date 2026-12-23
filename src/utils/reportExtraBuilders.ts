@@ -2885,7 +2885,7 @@ export function renderCategoryFromPayload(
     {
       label: isEn ? 'Total Spent' : 'মোট খরচ',
       value: formatTaka(payload.total, { lang }),
-      color: '#0F766E',
+      color: '#1E3A5F',
       highlight: true,
     },
     {
@@ -3344,7 +3344,7 @@ export function renderRealCostFromPayload(
     {
       label: isEn ? 'Own Money on Bazar' : 'বাজারে নিজের টাকা',
       value: formatTaka(roundMoney(s.ownBazar + s.woBazar), { lang }),
-      color: '#0F766E',
+      color: '#1E3A5F',
       sub: s.woBazar > 0 ? `${isEn ? 'Written off: ' : 'ছেড়ে দেওয়া: '}${formatTaka(s.woBazar, { lang })}` : undefined,
     },
     {
