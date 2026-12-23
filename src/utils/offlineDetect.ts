@@ -20,7 +20,7 @@ import {
   PARENT_CATEGORIES,
   resolveTwoLevelCategory,
 } from './categories';
-import { OFFLINE_SEED_KEYWORDS } from './offlineKeywords';
+import { OFFLINE_SEED_KEYWORDS, SEED_WORDS } from './offlineKeywords';
 import {
   getOfflineLearnSnapshot,
   isIgnoredLearnWord,
@@ -730,6 +730,35 @@ function getOrBuildDict(ctx: OfflineDetectContext): CachedDict {
     }
   }
 
+  // 5b) Plain-English spelling-only seed words (never attached to categories)
+  for (const word of SEED_WORDS) {
+    const termLower = word.trim().toLowerCase();
+    if (!termLower || builder.exactMap.has(termLower)) continue;
+    const collapsed = collapseRepeated(termLower);
+    const pk = phoneticKey(termLower);
+    const entry: DictEntry = {
+      termLower,
+      termCollapsed: collapsed,
+      termBnNorm: '',
+      phonetic: pk,
+      canonical: capitalizeSmart(termLower),
+      isTypoAlias: false,
+      isBengali: false,
+      targets: [],
+    };
+    builder.exactMap.set(termLower, entry);
+    builder.englishEntries.push(entry);
+    builder.allKnownWordsLower.add(termLower);
+    if (collapsed && !builder.collapsedMap.has(collapsed)) {
+      builder.collapsedMap.set(collapsed, entry);
+    }
+    if (pk) {
+      const list = builder.phoneticBuckets.get(pk) || [];
+      list.push(entry);
+      builder.phoneticBuckets.set(pk, list);
+    }
+  }
+
   cachedDict = {
     signature: sig,
     expensesRef: ctx.expenses,
@@ -1398,10 +1427,34 @@ const PERSON_HONORIFICS = new Set([
   'hossain',
 ]);
 
+const SMALL_TITLE_WORDS = new Set([
+  'for',
+  'to',
+  'of',
+  'and',
+  'or',
+  'in',
+  'on',
+  'at',
+  'with',
+  'from',
+  'by',
+  'a',
+  'an',
+  'the',
+]);
+
+function isAllCapsLatinWord(word: string): boolean {
+  return word.length >= 2 && /[A-Z]/.test(word) && word === word.toUpperCase();
+}
+
 /**
  * Corrects obvious misspellings in a saved expense note (100% offline).
  * Stricter threshold (>= 0.8), leaves numbers, units, Bengali script, short (<3)
  * words, friend names, and unknown words untouched, and applies learned aliases first.
+ * Also adds a space before '(' after a letter/digit and applies minimal title-style casing:
+ * small words stay lowercase unless first word; Bengali and ALL CAPS words stay unchanged;
+ * other middle-of-sentence words keep the user's casing.
  */
 export function correctNoteSpelling(
   note: string,
@@ -1412,6 +1465,9 @@ export function correctNoteSpelling(
   if (!trimmed) {
     return { text: raw, changed: false };
   }
+
+  // Insert a single space before "(" when it directly follows a letter or digit
+  const spacedInput = trimmed.replace(/([\p{L}\p{N}])\(/gu, '$1 (');
 
   const dict = getOrBuildDict(ctx);
   const learnStore = getOfflineLearnSnapshot();
@@ -1432,14 +1488,13 @@ export function correctNoteSpelling(
     lead: string;
     core: string;
     trail: string;
+    hasLetters: boolean;
     isEligibleWord: boolean;
     replacementCore: string | null;
   }
 
-  const parts = trimmed.split(/(\s+)/);
+  const parts = spacedInput.split(/(\s+)/);
   const analyzed: TokenFixInfo[] = [];
-  let alphaCount = 0;
-  let correctedCount = 0;
 
   for (const part of parts) {
     if (!part) continue;
@@ -1450,6 +1505,7 @@ export function correctNoteSpelling(
         lead: '',
         core: '',
         trail: '',
+        hasLetters: false,
         isEligibleWord: false,
         replacementCore: null,
       });
@@ -1466,6 +1522,7 @@ export function correctNoteSpelling(
         lead: '',
         core: part,
         trail: '',
+        hasLetters: /\p{L}/u.test(part),
         isEligibleWord: false,
         replacementCore: null,
       });
@@ -1473,11 +1530,13 @@ export function correctNoteSpelling(
     }
 
     const [, lead, core, trail] = tokMatch;
+    const hasLetters = /\p{L}/u.test(core);
     const coreEnDigits = toEnglishDigits(core);
     const lower = normalizeLatinToken(core);
 
     const shouldSkip =
       isBengaliScript(core) ||
+      isAllCapsLatinWord(core) ||
       /\d/.test(coreEnDigits) ||
       !lower ||
       lower.length < 3 ||
@@ -1497,22 +1556,22 @@ export function correctNoteSpelling(
         lead,
         core,
         trail,
+        hasLetters,
         isEligibleWord: false,
         replacementCore: null,
       });
       continue;
     }
 
-    alphaCount += 1;
     const res = matchWord(core, dict, learnStore, true);
     if (res.changedSpelling && res.matchScore >= 0.8 && res.displayWord) {
-      correctedCount += 1;
       analyzed.push({
         rawPart: part,
         isSpace: false,
         lead,
         core,
         trail,
+        hasLetters,
         isEligibleWord: true,
         replacementCore: res.displayWord,
       });
@@ -1523,33 +1582,64 @@ export function correctNoteSpelling(
         lead,
         core,
         trail,
+        hasLetters,
         isEligibleWord: true,
         replacementCore: null,
       });
     }
   }
 
-  if (correctedCount === 0) {
-    return { text: trimmed, changed: false };
-  }
-
-  const allEligibleCorrected = correctedCount === alphaCount;
+  let seenFirstWord = false;
   const resultParts = analyzed.map((item) => {
-    if (item.isSpace || !item.replacementCore) {
+    if (item.isSpace) {
       return item.rawPart;
     }
-    const { core, replacementCore, lead, trail } = item;
-    let formatted = replacementCore;
-    if (core.length >= 2 && core === core.toUpperCase()) {
-      formatted = replacementCore.toUpperCase();
-    } else if (core[0] !== core[0].toLowerCase()) {
-      formatted = capitalizeSmart(replacementCore);
-    } else if (allEligibleCorrected) {
-      formatted = capitalizeSmart(replacementCore);
-    } else {
-      formatted = replacementCore.toLowerCase();
+    const { core, replacementCore, lead, trail, hasLetters } = item;
+    if (!hasLetters) {
+      return item.rawPart;
     }
-    return `${lead}${formatted}${trail}`;
+
+    const isFirstWord = !seenFirstWord;
+    seenFirstWord = true;
+
+    // Leave Bengali text and ALL CAPS words unchanged
+    if (isBengaliScript(core)) {
+      return item.rawPart;
+    }
+
+    const origAllCaps = isAllCapsLatinWord(core);
+    if (origAllCaps) {
+      if (replacementCore) {
+        return `${lead}${replacementCore.toUpperCase()}${trail}`;
+      }
+      return item.rawPart;
+    }
+
+    if (replacementCore) {
+      const replLower = replacementCore.toLowerCase();
+      let formatted: string;
+      if (SMALL_TITLE_WORDS.has(replLower) && !isFirstWord) {
+        formatted = replLower;
+      } else if (isFirstWord || core[0] !== core[0].toLowerCase()) {
+        formatted = capitalizeSmart(replacementCore);
+      } else {
+        formatted = replLower;
+      }
+      return `${lead}${formatted}${trail}`;
+    }
+
+    // No spelling change: apply only small-word lowercase & first-word capitalization rules
+    const coreLower = core.toLowerCase();
+    if (SMALL_TITLE_WORDS.has(coreLower)) {
+      const formatted = isFirstWord ? capitalizeSmart(coreLower) : coreLower;
+      return `${lead}${formatted}${trail}`;
+    }
+
+    if (isFirstWord && /^[a-z]/.test(core)) {
+      return `${lead}${core[0].toUpperCase()}${core.slice(1)}${trail}`;
+    }
+
+    return item.rawPart;
   });
 
   const nextText = resultParts.join('');

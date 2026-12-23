@@ -68,6 +68,7 @@ import {
   resolveCatMapLabel,
   resolveReportTagBadgeHtml,
   resolveSubCatMapLabel,
+  roundPercentsLargestRemainder,
   sanitizeFileSlug,
 } from './reportHtmlPrimitives';
 import {
@@ -2467,25 +2468,28 @@ export function buildMonthEndPayload(
     },
     byAcc: byAccount,
     reserve: reserveRow,
-    topCats: mbSummary.topCategories.map((tc) => ({
-      c: tc.categoryId,
-      lbl: getParentCategoryLabel(tc.categoryId, lang, data.customParentCategories, data.categoryOverrides),
-      color: '#0F766E',
-      amt: tc.amount,
-      pct: tc.percent,
-      subs: tc.subCategories.map((sub) => ({
-        lbl: getSubCategoryLabel(
-          tc.categoryId,
-          sub.subCategoryId,
-          lang,
-          data.customCategories,
-          data.customParentCategories,
-          data.categoryOverrides
-        ),
-        amt: sub.amount,
-        pct: sub.percent,
-      })),
-    })),
+    topCats: mbSummary.topCategories.map((tc) => {
+      const subPcts = roundPercentsLargestRemainder(tc.subCategories.map((sub) => sub.amount));
+      return {
+        c: tc.categoryId,
+        lbl: getParentCategoryLabel(tc.categoryId, lang, data.customParentCategories, data.categoryOverrides),
+        color: '#0F766E',
+        amt: tc.amount,
+        pct: tc.percent,
+        subs: tc.subCategories.map((sub, subIdx) => ({
+          lbl: getSubCategoryLabel(
+            tc.categoryId,
+            sub.subCategoryId,
+            lang,
+            data.customCategories,
+            data.customParentCategories,
+            data.categoryOverrides
+          ),
+          amt: sub.amount,
+          pct: subPcts[subIdx] ?? 0,
+        })),
+      };
+    }),
     cmp: mbSummary.categoryComparisons.map((cc) => ({
       c: cc.categoryId,
       lbl: getParentCategoryLabel(cc.categoryId, lang, data.customParentCategories, data.categoryOverrides),
@@ -2618,13 +2622,20 @@ export function renderMonthEndFromPayload(
     payload.topCats.length > 0
       ? renderCategoryBreakdownHtml(
           isEn ? 'Top Expense Categories' : 'শীর্ষ খরচের খাতসমূহ',
-          payload.topCats.map((tc, i) => ({
-            label: tc.lbl,
-            amount: tc.amt,
-            percent: tc.pct,
-            color: ['#0F766E', '#0284C7', '#D97706', '#7C3AED'][i % 4],
-            subLines: tc.subs.map((sl) => ({ label: sl.lbl, amount: sl.amt, percent: sl.pct })),
-          })),
+          payload.topCats.map((tc, i) => {
+            const subPcts = roundPercentsLargestRemainder(tc.subs.map((sl) => sl.amt));
+            return {
+              label: tc.lbl,
+              amount: tc.amt,
+              percent: tc.pct,
+              color: ['#0F766E', '#0284C7', '#D97706', '#7C3AED'][i % 4],
+              subLines: tc.subs.map((sl, subIdx) => ({
+                label: sl.lbl,
+                amount: sl.amt,
+                percent: subPcts[subIdx] ?? 0,
+              })),
+            };
+          }),
           payload.c,
           lang
         )
@@ -2797,7 +2808,7 @@ export function buildCategoryPayload(
     };
   });
 
-  const subs = Array.from(subMap.entries())
+  const sortedSubs = Array.from(subMap.entries())
     .map(([key, v]) => ({
       key,
       lbl: lang === 'en' ? subCats[key].en : subCats[key].bn,
@@ -2806,9 +2817,13 @@ export function buildCategoryPayload(
       emoji: getTwoLevelCategoryEmoji(v.cid, v.scId, data.customCategories, data.customParentCategories, data.categoryOverrides),
       amt: v.amt,
       cnt: v.cnt,
-      pct: total > 0 ? roundMoney((v.amt / total) * 100) : 0,
     }))
     .sort((a, b) => b.amt - a.amt);
+  const subPcts = roundPercentsLargestRemainder(sortedSubs.map((s) => s.amt));
+  const subs = sortedSubs.map((s, idx) => ({
+    ...s,
+    pct: subPcts[idx] ?? 0,
+  }));
 
   // 6-month trend ending at `to.slice(0, 7)`
   const endMonth = opts.mode === 'month' ? mKey : to.slice(0, 7);
@@ -2915,18 +2930,21 @@ export function renderCategoryFromPayload(
             </tr>
           </thead>
           <tbody>
-            ${payload.subs
-              .map(
-                (sl) => `
+            ${(() => {
+              const subPcts = roundPercentsLargestRemainder(payload.subs.map((sl) => sl.amt));
+              return payload.subs
+                .map(
+                  (sl, idx) => `
               <tr>
                 <td>${sl.emoji ? `${escapeHtml(sl.emoji)} ` : ''}<strong>${escapeHtml(sl.lbl)}</strong></td>
                 <td>${escapeHtml(sl.pLbl)}</td>
                 <td class="num">${escapeHtml(formatDigits(sl.cnt, lang))}</td>
-                <td class="num">${escapeHtml(formatPercent(sl.pct, lang))}</td>
+                <td class="num">${escapeHtml(formatPercent(subPcts[idx] ?? 0, lang))}</td>
                 <td class="num" style="font-weight:700;">${escapeHtml(formatTaka(sl.amt, { lang }))}</td>
               </tr>`
-              )
-              .join('')}
+                )
+                .join('');
+            })()}
           </tbody>
         </table>
       `

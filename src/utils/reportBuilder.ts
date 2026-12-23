@@ -20,6 +20,7 @@ import {
   computeMonthSummary,
   formatBengaliDate,
   formatBengaliMonthYear,
+  formatBengaliTime,
   formatDigits,
   formatPercent,
   formatShortBengaliDate,
@@ -73,6 +74,7 @@ import {
   resolveCatMapLabel,
   resolveReportTagBadgeHtml,
   resolveSubCatMapLabel,
+  roundPercentsLargestRemainder,
   sanitizeFileSlug,
 } from './reportHtmlPrimitives';
 import {
@@ -1201,28 +1203,41 @@ function renderDailyFromPayload(
     sm.set(sc, (sm.get(sc) || 0) + e.amt);
   }
 
-  const catBreakdown = Array.from(byCat.entries())
-    .map(([cid, amt]) => {
-      const subEntries = Array.from((subByCat.get(cid) || new Map()).entries())
-        .map(([scId, scAmt]) => ({
-          label: resolveSubCatMapLabel(cid, scId, lang, payload.subCats),
-          amount: scAmt,
-          percent: amt > 0 ? (scAmt / amt) * 100 : 0,
-        }))
-        .sort((a, b) => b.amount - a.amount);
-      return {
-        label: resolveCatMapLabel(cid, lang, payload.cats),
-        amount: amt,
-        percent: grandTotal > 0 ? (amt / grandTotal) * 100 : 0,
-        color: resolveCatMapColor(cid, payload.cats),
-        subLines: subEntries,
-      };
-    })
-    .sort((a, b) => b.amount - a.amount);
+  const sortedCatEntries = Array.from(byCat.entries()).sort((a, b) => b[1] - a[1]);
+  const catPcts = roundPercentsLargestRemainder(sortedCatEntries.map(([, amt]) => amt));
+  const catBreakdown = sortedCatEntries.map(([cid, amt], idx) => {
+    const sortedSubs = Array.from((subByCat.get(cid) || new Map()).entries()).sort(
+      (a, b) => b[1] - a[1]
+    );
+    const subPcts = roundPercentsLargestRemainder(sortedSubs.map(([, scAmt]) => scAmt));
+    const subEntries = sortedSubs.map(([scId, scAmt], subIdx) => ({
+      label: resolveSubCatMapLabel(cid, scId, lang, payload.subCats),
+      amount: scAmt,
+      percent: subPcts[subIdx] ?? 0,
+    }));
+    return {
+      label: resolveCatMapLabel(cid, lang, payload.cats),
+      amount: amt,
+      percent: catPcts[idx] ?? 0,
+      color: resolveCatMapColor(cid, payload.cats),
+      subLines: subEntries,
+    };
+  });
 
   const activeDays = byDay.size;
+  const isSingleDay = payload.mode === 'single' && payload.from === payload.to && activeDays === 1;
   const avgPerDay = activeDays > 0 ? grandTotal / activeDays : 0;
   const topCat = catBreakdown[0];
+  const largestExpense = isSingleDay
+    ? payload.rows.reduce<CompactExpenseRow | null>(
+        (best, row) => (!best || row.amt > best.amt ? row : best),
+        null
+      )
+    : null;
+  const largestCaption = largestExpense
+    ? (largestExpense.n && largestExpense.n.trim()) ||
+      resolveCatMapLabel(largestExpense.c, lang, payload.cats)
+    : undefined;
 
   const summaryHtml = renderSummaryCardsHtml([
     {
@@ -1239,10 +1254,16 @@ function renderDailyFromPayload(
           ? formatCountUnit(activeDays, 'day', 'days', 'দিন', lang, '')
           : undefined,
     },
-    {
-      label: isEn ? 'Daily Average' : 'দৈনিক গড়',
-      value: formatTaka(avgPerDay, { lang }),
-    },
+    isSingleDay
+      ? {
+          label: isEn ? 'Largest Expense' : 'সর্বোচ্চ খরচ',
+          value: largestExpense ? formatTaka(largestExpense.amt, { lang }) : '—',
+          sub: largestCaption,
+        }
+      : {
+          label: isEn ? 'Daily Average' : 'দৈনিক গড়',
+          value: formatTaka(avgPerDay, { lang }),
+        },
     {
       label: isEn ? 'Top Category' : 'সর্বোচ্চ খাত',
       value: topCat ? topCat.label : '—',
@@ -1264,10 +1285,7 @@ function renderDailyFromPayload(
         .map((e) => {
           const dt = new Date(e.ts);
           const hhmm = Number.isFinite(dt.getTime())
-            ? `${formatDigits(String(dt.getHours()).padStart(2, '0'), lang)}:${formatDigits(
-                String(dt.getMinutes()).padStart(2, '0'),
-                lang
-              )}`
+            ? formatBengaliTime(e.ts, lang)
             : '—';
           const badgeHtml = resolveReportTagBadgeHtml(e.tagK, lang);
           const noteCellHtml = `${badgeHtml}${e.n ? escapeHtml(e.n) : ''}`;
@@ -1321,8 +1339,16 @@ function renderDailyFromPayload(
     })
     .join('');
 
+  const singleDayEntries = activeDays === 1 ? Array.from(byDay.values())[0] : undefined;
+  const singleDaySum = singleDayEntries
+    ? singleDayEntries.reduce((s, e) => s + e.amt, 0)
+    : null;
+  const hideDuplicateGrandBanner =
+    isSingleDay && singleDaySum !== null && Math.abs(grandTotal - singleDaySum) < 0.01;
   const grandCountText = formatCountUnit(payload.rows.length, 'entry', 'entries', 'এন্ট্রি', lang);
-  const grandBannerHtml = `
+  const grandBannerHtml = hideDuplicateGrandBanner
+    ? ''
+    : `
     <div class="report-grand-banner totals">
       <span>${escapeHtml(
         isEn ? `Grand Total (${grandCountText})` : `সর্বমোট খরচ (${grandCountText})`
@@ -1667,24 +1693,26 @@ function renderMonthlyFromPayload(
     dayMap.set(e.d, curD);
   }
 
-  const catItems = Array.from(catMap.entries())
-    .map(([cid, amount]) => {
-      const subEntries = Array.from((subByCat.get(cid) || new Map()).entries())
-        .map(([scId, scAmt]) => ({
-          label: resolveSubCatMapLabel(cid, scId, lang, payload.subCats),
-          amount: scAmt,
-          percent: amount > 0 ? (scAmt / amount) * 100 : 0,
-        }))
-        .sort((a, b) => b.amount - a.amount);
-      return {
-        label: resolveCatMapLabel(cid, lang, payload.cats),
-        amount,
-        percent: filteredSpent > 0 ? (amount / filteredSpent) * 100 : 0,
-        color: resolveCatMapColor(cid, payload.cats),
-        subLines: subEntries,
-      };
-    })
-    .sort((a, b) => b.amount - a.amount);
+  const sortedCatEntries = Array.from(catMap.entries()).sort((a, b) => b[1] - a[1]);
+  const catPcts = roundPercentsLargestRemainder(sortedCatEntries.map(([, amount]) => amount));
+  const catItems = sortedCatEntries.map(([cid, amount], idx) => {
+    const sortedSubs = Array.from((subByCat.get(cid) || new Map()).entries()).sort(
+      (a, b) => b[1] - a[1]
+    );
+    const subPcts = roundPercentsLargestRemainder(sortedSubs.map(([, scAmt]) => scAmt));
+    const subEntries = sortedSubs.map(([scId, scAmt], subIdx) => ({
+      label: resolveSubCatMapLabel(cid, scId, lang, payload.subCats),
+      amount: scAmt,
+      percent: subPcts[subIdx] ?? 0,
+    }));
+    return {
+      label: resolveCatMapLabel(cid, lang, payload.cats),
+      amount,
+      percent: catPcts[idx] ?? 0,
+      color: resolveCatMapColor(cid, payload.cats),
+      subLines: subEntries,
+    };
+  });
 
   const catSectionHtml = renderCategoryBreakdownHtml(
     isEn ? 'Category Totals' : 'ক্যাটাগরি অনুযায়ী মোট খরচ',
@@ -1758,6 +1786,7 @@ function renderMonthlyFromPayload(
 
   let accountHtml = '';
   if (accRows.length >= 2) {
+    const accPcts = roundPercentsLargestRemainder(accRows.map((ar) => ar.amount));
     accountHtml = `
       <h2 class="report-section-heading">
         <span>${escapeHtml(isEn ? 'Account-wise Spending' : 'অ্যাকাউন্ট অনুযায়ী খরচ')}</span>
@@ -1773,14 +1802,12 @@ function renderMonthlyFromPayload(
         <tbody>
           ${accRows
             .map(
-              (ar) => `
+              (ar, idx) => `
             <tr>
               <td><span class="report-legend-dot" style="background:${ACCOUNT_COLORS[ar.acc]};margin-right:6px;vertical-align:middle;"></span>${escapeHtml(
                 getAccountLabel(ar.acc, lang)
               )}</td>
-              <td class="num">${escapeHtml(
-                filteredSpent > 0 ? formatPercent((ar.amount / filteredSpent) * 100, lang) : formatPercent(0, lang)
-              )}</td>
+              <td class="num">${escapeHtml(formatPercent(accPcts[idx] ?? 0, lang))}</td>
               <td class="num" style="font-weight:700;">${escapeHtml(formatTaka(ar.amount, { lang }))}</td>
             </tr>
           `
@@ -2326,14 +2353,18 @@ function renderBazarFromPayload(
          </div>`
       : '';
 
-  const l1Breakdown = Array.from(l1Map.values())
+  const l1Sorted = Array.from(l1Map.values())
     .map((entry, idx) => ({
       label: entry.name,
       amount: entry.total,
-      percent: totalSpent > 0 ? (entry.total / totalSpent) * 100 : 0,
       color: CHART_PALETTE[idx % CHART_PALETTE.length],
     }))
     .sort((a, b) => b.amount - a.amount);
+  const l1Pcts = roundPercentsLargestRemainder(l1Sorted.map((e) => e.amount));
+  const l1Breakdown = l1Sorted.map((entry, idx) => ({
+    ...entry,
+    percent: l1Pcts[idx] ?? 0,
+  }));
 
   const catCardHtml = renderCategoryBreakdownHtml(
     isEn ? 'Spending by Category' : 'ক্যাটাগরি অনুযায়ী বাজার খরচ',
@@ -3489,14 +3520,18 @@ function renderFamilyFromPayload(
        </div>`
     : '';
 
-  const catBreakdown = Array.from(catTotals.values())
+  const famSorted = Array.from(catTotals.values())
     .map((c) => ({
       label: c.label,
       amount: c.amount,
-      percent: totalFamily > 0 ? (c.amount / totalFamily) * 100 : 0,
       color: c.color,
     }))
     .sort((a, b) => b.amount - a.amount);
+  const famPcts = roundPercentsLargestRemainder(famSorted.map((c) => c.amount));
+  const catBreakdown = famSorted.map((c, idx) => ({
+    ...c,
+    percent: famPcts[idx] ?? 0,
+  }));
 
   const catCardHtml = renderCategoryBreakdownHtml(
     isEn ? 'Spending by Category' : 'ক্যাটাগরি অনুযায়ী ফ্যামিলি খরচ',

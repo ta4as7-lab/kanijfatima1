@@ -619,3 +619,54 @@ export const OFFLINE_SEED_KEYWORDS: OfflineKeywordSeed[] = RAW_OFFLINE_SEEDS.fil
     return ok;
   }
 );
+
+/**
+ * Plain-English words used ONLY for offline spelling correction (never for categories).
+ */
+export const SEED_WORDS: readonly string[] = [
+  'envelope',
+  'pencil',
+  'eraser',
+  'notebook',
+  'marker',
+  'stapler',
+  'scissors',
+  'folder',
+  'file',
+  'paper',
+  'chocolate',
+  'biscuit',
+  'juice',
+  'beverage',
+  'pasta',
+  'noodles',
+  'burger',
+  'sandwich',
+  'shampoo',
+  'soap',
+  'toothpaste',
+  'towel',
+  'shirt',
+  'shoes',
+  'polish',
+  'repair',
+  'battery',
+  'charger',
+  'cable',
+  'headphone',
+  'medicine',
+  'bandage',
+  'ticket',
+  'gift',
+  'birthday',
+  'treat',
+  'party',
+  'parcel',
+  'courier',
+  'photocopy',
+  'printing',
+  'recharge',
+  'internet',
+  'electricity',
+];
+

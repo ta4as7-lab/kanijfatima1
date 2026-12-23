@@ -64,6 +64,32 @@ export function formatCountUnit(
   return bnCounterSuffix ? `${numStr}${bnCounterSuffix} ${unitBn}` : `${numStr} ${unitBn}`;
 }
 
+export function roundPercentsLargestRemainder(values: number[]): number[] {
+  if (values.length === 0) return [];
+  const clean = values.map((v) => (Number.isFinite(v) && v > 0 ? v : 0));
+  const total = clean.reduce((s, v) => s + v, 0);
+  if (total <= 0) return values.map(() => 0);
+
+  const exact = clean.map((v) => (v / total) * 100);
+  const floors = exact.map((p) => Math.floor(p));
+  let remainderToAssign = 100 - floors.reduce((s, f) => s + f, 0);
+
+  const order = clean
+    .map((v, i) => ({ i, v, rem: exact[i] - floors[i] }))
+    .filter((item) => item.v > 0)
+    .sort((a, b) =>
+      b.rem !== a.rem ? b.rem - a.rem : b.v !== a.v ? b.v - a.v : a.i - b.i
+    );
+
+  for (let k = 0; k < order.length && remainderToAssign > 0; k++) {
+    floors[order[k].i] += 1;
+    remainderToAssign -= 1;
+  }
+
+  return floors;
+}
+
+
 export function resolveCatMapLabel(
   cid: string,
   lang: Language,
