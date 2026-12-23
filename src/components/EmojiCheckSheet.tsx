@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { Copy, Smile, X } from 'lucide-react';
 import { HisabData, Language } from '../types';
 import { formatDigits } from '../utils/bengali';
@@ -151,7 +152,7 @@ export const EmojiCheckSheet: React.FC<EmojiCheckSheetProps> = ({
     data.errandCategories,
   ]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const handleCopyReport = async () => {
     const lines = [
@@ -173,7 +174,7 @@ export const EmojiCheckSheet: React.FC<EmojiCheckSheetProps> = ({
     }
   };
 
-  return (
+  return createPortal(
     <div
       className="fixed modal-above-nav z-[95] flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs"
       role="dialog"
@@ -292,14 +293,13 @@ export const EmojiCheckSheet: React.FC<EmojiCheckSheetProps> = ({
                   ? isEn
                     ? '⚠️ Fallback'
                     : '⚠️ ফলব্যাক'
-                  : isEn
-                    ? '✅ OK'
-                    : '✅ OK'}
+                  : '✅ OK'}
               </span>
             </div>
           ))}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
