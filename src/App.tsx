@@ -180,6 +180,11 @@ import { ReportPdfModal } from './components/ReportPdfModal';
 import { SavedFilesModal } from './components/SavedFilesModal';
 import { SmartEntryBar } from './components/SmartEntryBar';
 import { bootstrapFromHistory, learnFromExpense } from './utils/offlineLearn';
+import {
+  bootstrapBazarLearn,
+  learnBazarAlias,
+  learnBazarItem,
+} from './utils/bazarLearn';
 import { correctNoteSpelling } from './utils/offlineDetect';
 import { shareFile } from './utils/exports';
 import {
@@ -499,6 +504,16 @@ export default function App() {
       bootstrapFromHistory(data.expenses);
     }
   }, [data.expenses]);
+
+  // Bootstrap offline Bazar learning store once from existing metadata & list
+  useEffect(() => {
+    if (
+      Object.keys(data.bazarItemMeta || {}).length > 0 ||
+      (data.bazarList || []).length > 0
+    ) {
+      bootstrapBazarLearn(data.bazarItemMeta, data.bazarList);
+    }
+  }, [data.bazarItemMeta, data.bazarList]);
 
   // Seed errand categories/templates if missing and purge expired trash items
   useEffect(() => {
@@ -5243,6 +5258,16 @@ export default function App() {
         settings: { ...prev.settings, onboardingDismissed: true },
       };
     });
+    learnBazarItem(item.nameBn || item.name, item, 1);
+    if (item.nameEn) {
+      learnBazarItem(item.nameEn, item, 1);
+    }
+    if (item.catalogId && item.name) {
+      const canonical = item.nameEn || item.nameBn || item.name;
+      if (item.name.trim().toLowerCase() !== canonical.trim().toLowerCase()) {
+        learnBazarAlias(item.name, canonical);
+      }
+    }
     notify(
       isEn ? `Added ${item.name} to list` : `${item.name} বাজারের লিস্টে যোগ হয়েছে`
     );

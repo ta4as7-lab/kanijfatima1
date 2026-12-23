@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Edit3,
   EyeOff,
-  Loader2,
   Mic,
   Plus,
   Search,
@@ -44,9 +43,9 @@ import { getBazarNodeEmoji } from '../utils/emoji';
 import { BazarSmartAddCard, BazarSmartRow } from './BazarSmartAddCard';
 import {
   BazarSmartItem,
-  smartParseBazar,
   toBazarPayload,
 } from '../utils/bazarSmartAdd';
+import { detectBazarItems } from '../utils/bazarOffline';
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -306,7 +305,12 @@ export const BazarSearchBar: React.FC<BazarSearchBarProps> = ({
                 query={query}
                 catalog={catalog}
                 bazarItemMeta={bazarItemMeta}
+                activeList={bazarList}
                 onActiveChange={setSmartActive}
+                onOpenMoreSearch={(prefill) => {
+                  setDropdownOpen(false);
+                  onOpenCustomAdd(prefill);
+                }}
                 onAddRows={(rows) => {
                   onSmartAdd(rows);
                   onQueryChange('');
@@ -622,14 +626,14 @@ export const BazarAddEditModal: React.FC<BazarAddEditModalProps> = ({
   const [note, setNote] = useState(initialItem?.note || '');
   const [error, setError] = useState('');
 
-  // Smart detection state (only used when adding a new item)
+  // Smart offline detection state (only used when adding a new item)
   const [smartQuery, setSmartQuery] = useState('');
-  const [smartLoading, setSmartLoading] = useState(false);
   const [smartStatus, setSmartStatus] = useState<{
     isNew: boolean;
     label: string;
     isDuplicate: boolean;
-    usedAi: boolean;
+    corrected?: boolean;
+    originalText?: string;
   } | null>(null);
   const [smartExtraItems, setSmartExtraItems] = useState<BazarSmartItem[]>([]);
   const [smartExtraAdded, setSmartExtraAdded] = useState(0);
@@ -752,88 +756,105 @@ export const BazarAddEditModal: React.FC<BazarAddEditModalProps> = ({
     }
   };
 
-  const handleSmartDetect = async () => {
-    const q = smartQuery.trim();
-    if (!q || smartLoading || initialItem) return;
-    setSmartLoading(true);
+  const applySmartDetection = (rawQuery: string, showEmptyError = false) => {
+    const q = rawQuery.trim();
+    if (!q || initialItem) return;
     setError('');
     setSmartExtraAdded(0);
-    setSmartSnapshot({
-      directQuery,
-      l1Id,
-      l2Id,
-      l3Id,
-      customName,
-      qtyStr,
-      unit,
-      estPriceStr,
-      shopName,
+    setSmartSnapshot((prev) =>
+      prev || {
+        directQuery,
+        l1Id,
+        l2Id,
+        l3Id,
+        customName,
+        qtyStr,
+        unit,
+        estPriceStr,
+        shopName,
+      }
+    );
+
+    const items = detectBazarItems(q, {
+      catalog,
+      bazarItemMeta,
+      activeList,
+      lang,
     });
-    try {
-      const res = await smartParseBazar(q, {
-        catalog,
-        bazarItemMeta,
-        activeList,
-      });
-      if (!res.items.length) {
-        setSmartStatus(null);
-        setSmartExtraItems([]);
+    if (!items.length) {
+      setSmartStatus(null);
+      setSmartExtraItems([]);
+      if (showEmptyError) {
         setError(
           isEn
             ? 'Could not detect an item. Try: tomato 2 kg 120 from Karim'
             : 'আইটেম বোঝা যায়নি। উদাহরণ: টমেটো ২ কেজি ১২০ করিম থেকে'
         );
-        return;
       }
-      const [first, ...rest] = res.items;
-      const meta = first.catalogId ? bazarItemMeta[first.catalogId] : undefined;
-      const matchedNode = first.catalogId ? catalog.l3Map.get(first.catalogId) : undefined;
-      const groupNode = catalog.l2Map.get(first.l2Id || '') || catalog.l1Map.get(first.l1Id || '');
-
-      if (matchedNode) {
-        setL1Id(matchedNode.l1Id);
-        setL2Id(matchedNode.l2Id);
-        setL3Id(matchedNode.id);
-        setCustomName('');
-        setDirectQuery('');
-      } else {
-        setL1Id(first.l1Id || 'others');
-        setL2Id(first.l2Id || 'other_general');
-        setL3Id('');
-        setCustomName(first.name);
-        setDirectQuery('');
-      }
-
-      const nextQty = first.qty ?? meta?.lastQty ?? 1;
-      setQtyStr(String(nextQty));
-      setUnit(first.unit ?? meta?.lastUnit ?? matchedNode?.defaultUnit ?? 'kg');
-
-      if (first.price && first.price > 0) {
-        setEstPriceStr(String(Math.round(first.price)));
-      } else if (meta?.lastPrice && meta.lastPrice > 0) {
-        setEstPriceStr(String(Math.round(meta.lastPrice)));
-      } else if (meta?.lastPricePerUnit && meta.lastPricePerUnit > 0) {
-        setEstPriceStr(String(Math.round(meta.lastPricePerUnit * nextQty)));
-      }
-
-      if (first.shopName) {
-        setShopName(first.shopName);
-      } else if (meta?.lastShop && !shopName.trim()) {
-        setShopName(meta.lastShop);
-      }
-
-      const groupLabel = groupNode ? getBazarNodeName(groupNode, lang) : '';
-      const itemLabel = matchedNode ? getBazarNodeName(matchedNode, lang) : first.name;
-      setSmartStatus({
-        isNew: Boolean(first.isNew || !matchedNode),
-        label: groupLabel ? `${groupLabel} › ${itemLabel}` : itemLabel,
-        isDuplicate: Boolean(first.isDuplicate),
-        usedAi: res.usedAi,
-      });
-      setSmartExtraItems(rest);
-    } finally {
-      setSmartLoading(false);
+      return;
     }
+    const [first, ...rest] = items;
+    const meta = first.catalogId ? bazarItemMeta[first.catalogId] : undefined;
+    const matchedNode = first.catalogId ? catalog.l3Map.get(first.catalogId) : undefined;
+    const groupNode = catalog.l2Map.get(first.l2Id || '') || catalog.l1Map.get(first.l1Id || '');
+
+    if (matchedNode) {
+      setL1Id(matchedNode.l1Id);
+      setL2Id(matchedNode.l2Id);
+      setL3Id(matchedNode.id);
+      setCustomName('');
+      setDirectQuery('');
+    } else {
+      setL1Id(first.l1Id || 'others');
+      setL2Id(first.l2Id || 'other_general');
+      setL3Id('');
+      setCustomName(first.name);
+      setDirectQuery('');
+    }
+
+    const nextQty = first.qty ?? meta?.lastQty ?? 1;
+    setQtyStr(String(nextQty));
+    setUnit(first.unit ?? meta?.lastUnit ?? matchedNode?.defaultUnit ?? 'kg');
+
+    if (first.price && first.price > 0) {
+      setEstPriceStr(String(Math.round(first.price)));
+    } else if (meta?.lastPrice && meta.lastPrice > 0) {
+      setEstPriceStr(String(Math.round(meta.lastPrice)));
+    } else if (meta?.lastPricePerUnit && meta.lastPricePerUnit > 0) {
+      setEstPriceStr(String(Math.round(meta.lastPricePerUnit * nextQty)));
+    }
+
+    if (first.shopName) {
+      setShopName(first.shopName);
+    } else if (meta?.lastShop && !shopName.trim()) {
+      setShopName(meta.lastShop);
+    }
+
+    const groupLabel = groupNode ? getBazarNodeName(groupNode, lang) : '';
+    const itemLabel = matchedNode ? getBazarNodeName(matchedNode, lang) : first.name;
+    setSmartStatus({
+      isNew: Boolean(first.isNew || !matchedNode),
+      label: groupLabel ? `${groupLabel} › ${itemLabel}` : itemLabel,
+      isDuplicate: Boolean(first.isDuplicate),
+      corrected: Boolean(first.corrected),
+      originalText: first.originalText,
+    });
+    setSmartExtraItems(rest);
+  };
+
+  useEffect(() => {
+    if (initialItem || !isOpen) return;
+    const q = smartQuery.trim();
+    if (q.length < 2) return;
+    const timer = window.setTimeout(() => {
+      applySmartDetection(q, false);
+    }, 150);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [smartQuery, isOpen, initialItem]);
+
+  const handleSmartDetect = () => {
+    applySmartDetection(smartQuery, true);
   };
 
   const handleUndoSmartDetect = () => {
@@ -1019,15 +1040,11 @@ export const BazarAddEditModal: React.FC<BazarAddEditModalProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => void handleSmartDetect()}
-                disabled={!smartQuery.trim() || smartLoading}
+                onClick={handleSmartDetect}
+                disabled={!smartQuery.trim()}
                 className="min-h-[44px] px-3 rounded-xl bg-[#E2136E] text-white text-xs font-bold shrink-0 inline-flex items-center justify-center gap-1 disabled:opacity-45 hover:bg-[#C61060]"
               >
-                {smartLoading ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
-                )}
+                <Sparkles className="w-3.5 h-3.5" />
                 <span>{isEn ? 'Detect' : 'শনাক্ত'}</span>
               </button>
             </div>
@@ -1077,9 +1094,14 @@ export const BazarAddEditModal: React.FC<BazarAddEditModalProps> = ({
               </div>
             )}
 
-            {smartStatus && !smartStatus.usedAi && (
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isEn ? 'Offline detection' : 'অফলাইন শনাক্তকরণ'}
+            {smartStatus?.corrected && (
+              <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">
+                {isEn ? 'Corrected' : 'ঠিক করা হয়েছে'}{' '}
+                {smartStatus.originalText ? (
+                  <span className="font-normal text-[#7A8190] dark:text-slate-400">
+                    ({smartStatus.originalText})
+                  </span>
+                ) : null}
               </p>
             )}
 
