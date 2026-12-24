@@ -141,8 +141,8 @@ export function resolveReportTagBadgeHtml(
           : isEn
             ? 'Loan'
             : 'ঋণ';
-  const bg = tagK === 'debt' ? '#F3E8FF' : '#FFEDD5';
-  const fg = tagK === 'debt' ? '#7E22CE' : '#C2410C';
+  const bg = tagK === 'debt' ? '#F1F5F9' : '#FFEDD5';
+  const fg = tagK === 'debt' ? '#334155' : '#C2410C';
   return `<span style="display:inline-block;padding:1px 6px;border-radius:999px;background:${bg};color:${fg};font-weight:700;font-size:10px;line-height:1.4;vertical-align:middle;margin-right:4px;">${escapeHtml(label)}</span>`;
 }
 
@@ -180,7 +180,7 @@ export function renderPieChartSvg(
     }
   }
 
-  return `<svg width="150" height="150" viewBox="0 0 180 180" xmlns="http://www.w3.org/2000/svg" role="img" style="display:block;flex-shrink:0;max-width:100%;">
+  return `<svg width="84" height="84" viewBox="0 0 180 180" xmlns="http://www.w3.org/2000/svg" role="img" style="display:block;flex-shrink:0;max-width:100%;">
     ${paths}
     <circle cx="${cx}" cy="${cy}" r="${innerR}" fill="#FFFFFF" />
   </svg>`;
@@ -219,11 +219,11 @@ export function renderDailyBarChartSvg(
     const h = d.amount > 0 ? Math.max(4, (d.amount / maxAmt) * chartH) : 2;
     const y = chartBottom - h;
     const isPeak = d.day === peakDay && d.amount > 0;
-    const fill = d.amount > 0 ? (isPeak ? '#1E3A5F' : '#14B8A6') : '#E2E8F0';
+    const fill = d.amount > 0 ? (isPeak ? '#0F766E' : '#14B8A6') : '#E2E8F0';
     nodes += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${fill}" />`;
     if (isPeak) {
       const lx = Math.min(svgW - 42, Math.max(42, x + barW / 2));
-      nodes += `<text x="${lx.toFixed(1)}" y="${Math.max(12, y - 5).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#1E3A5F" font-family="Noto Sans Bengali, system-ui, sans-serif" letter-spacing="0">${escapeHtml(formatTaka(d.amount, { lang }))}</text>`;
+      nodes += `<text x="${lx.toFixed(1)}" y="${Math.max(12, y - 5).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#0F766E" font-family="Noto Sans Bengali, system-ui, sans-serif" letter-spacing="0">${escapeHtml(formatTaka(d.amount, { lang }))}</text>`;
     }
     if (d.day === 1 || d.day % 5 === 0 || d.day === dailyTotals.length) {
       const cx = x + barW / 2;
@@ -407,6 +407,31 @@ export function renderSummaryCardsHtml(
   </div>`;
 }
 
+export interface KpiStripCell {
+  label: string;
+  value: string;
+  sub?: string;
+  color?: string;
+  highlight?: boolean;
+  isText?: boolean;
+}
+
+export function renderKpiStripHtml(cells: KpiStripCell[]): string {
+  if (cells.length === 0) return '';
+  return `<div class="report-kpi-strip">
+    ${cells
+      .map(
+        (c) => `
+      <div class="report-kpi-cell${c.highlight ? ' highlight' : ''}${c.isText ? ' is-text' : ''}">
+        <div class="report-kpi-label">${escapeHtml(c.label)}</div>
+        <div class="report-kpi-value"${c.color ? ` style="color:${escapeHtml(c.color)};"` : ''}>${escapeHtml(c.value)}</div>
+        ${c.sub ? `<div class="report-kpi-sub">${escapeHtml(c.sub)}</div>` : ''}
+      </div>`
+      )
+      .join('')}
+  </div>`;
+}
+
 export function renderCategoryBreakdownHtml(
   heading: string,
   items: {
@@ -425,22 +450,28 @@ export function renderCategoryBreakdownHtml(
     const singlePrefix = lang === 'en' ? 'Category' : 'ক্যাটাগরি';
     const subLinesHtml =
       only.subLines && only.subLines.length > 0
-        ? `<div style="margin-top:6px;padding-left:16px;display:flex;flex-wrap:wrap;gap:8px;font-size:11px;color:#475569;">
+        ? `<div style="margin-top:4px;">
             ${only.subLines
               .map(
-                (sl) =>
-                  `<span>↳ ${escapeHtml(sl.label)}: <strong>${escapeHtml(
-                    formatTaka(sl.amount, { lang })
-                  )}</strong> (${escapeHtml(formatPercent(sl.percent, lang))})</span>`
+                (sl) => `
+                <div class="report-legend-sub">
+                  <span>↳ ${escapeHtml(sl.label)}</span>
+                  <span class="num">${escapeHtml(formatTaka(sl.amount, { lang }))} (${escapeHtml(
+                    formatPercent(sl.percent, lang)
+                  )})</span>
+                </div>`
               )
               .join('')}
           </div>`
         : '';
     return `
       <div class="report-inline-summary-line">
-        <div>
-          <span class="report-legend-dot" style="background:${escapeHtml(only.color)};margin-right:6px;vertical-align:middle;"></span>
-          <span>${escapeHtml(singlePrefix)}: ${escapeHtml(only.label)} — ${escapeHtml(
+        <div class="report-legend-row" style="border-bottom:none;padding-bottom:0;">
+          <div class="report-legend-left">
+            <span class="report-legend-dot" style="background:${escapeHtml(only.color)};"></span>
+            <span style="font-weight:700;color:#0F172A;">${escapeHtml(singlePrefix)}: ${escapeHtml(only.label)}</span>
+          </div>
+          <span class="num" style="font-weight:700;color:#0F172A;">${escapeHtml(
             formatTaka(only.amount, { lang })
           )} (${escapeHtml(formatPercent(only.percent, lang))})</span>
         </div>
@@ -449,13 +480,12 @@ export function renderCategoryBreakdownHtml(
     `;
   }
   const svgHtml = includeCharts ? renderPieChartSvg(items.slice(0, 9)) : '';
-  const legendCls = includeCharts ? 'report-legend-grid' : 'report-legend-grid two-col';
   return `
     <div class="chart">
       <div class="report-chart-title">${escapeHtml(heading)}</div>
       <div class="report-pie-wrap">
         ${svgHtml}
-        <div class="${legendCls}">
+        <div class="report-legend-grid">
           ${items
             .map((item) => {
               const subs = item.subLines || [];
@@ -463,11 +493,11 @@ export function renderCategoryBreakdownHtml(
                 subs.length > 0 &&
                 (subs.length > 1 || subs[0].label !== (lang === 'en' ? 'General' : 'সাধারণ'));
               return `
-            <div>
+            <div class="report-legend-group">
               <div class="report-legend-row">
                 <div class="report-legend-left">
                   <span class="report-legend-dot" style="background:${escapeHtml(item.color)}"></span>
-                  <span style="font-weight:600;color:#0F172A;">${escapeHtml(item.label)}</span>
+                  <span style="font-weight:700;color:#0F172A;">${escapeHtml(item.label)}</span>
                 </div>
                 <span class="num" style="font-weight:700;color:#0F172A;">${escapeHtml(
                   formatTaka(item.amount, { lang })
@@ -476,10 +506,9 @@ export function renderCategoryBreakdownHtml(
               ${
                 showSubs
                   ? subs
-                      .slice(0, 5)
                       .map(
                         (sl) => `
-                <div style="display:flex;justify-content:space-between;align-items:center;padding:1px 0 1px 16px;font-size:10.5px;color:#475569;">
+                <div class="report-legend-sub">
                   <span>↳ ${escapeHtml(sl.label)}</span>
                   <span class="num">${escapeHtml(formatTaka(sl.amount, { lang }))} (${escapeHtml(
                     formatPercent(sl.percent, lang)

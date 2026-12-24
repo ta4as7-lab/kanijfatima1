@@ -1984,8 +1984,8 @@ export function renderUpcomingFromPayload(
       .map((r) => {
         const badge =
           r.kind === 'fixed'
-            ? `<span style="padding:1px 5px;border-radius:4px;background:#DBEAFE;color:#1D4ED8;font-size:10px;font-weight:700;">${escapeHtml(isEn ? 'Bill' : 'বিল')}</span>`
-            : `<span style="padding:1px 5px;border-radius:4px;background:#F3E8FF;color:#7E22CE;font-size:10px;font-weight:700;">${escapeHtml(isEn ? 'Plan' : 'সম্ভাব্য')}</span>`;
+            ? `<span style="padding:1px 5px;border-radius:4px;background:#CCFBF1;color:#0F766E;font-size:10px;font-weight:700;">${escapeHtml(isEn ? 'Bill' : 'বিল')}</span>`
+            : `<span style="padding:1px 5px;border-radius:4px;background:#F1F5F9;color:#475569;font-size:10px;font-weight:700;">${escapeHtml(isEn ? 'Plan' : 'সম্ভাব্য')}</span>`;
         return `
           <tr>
             <td>${badge} <strong>${escapeHtml(r.name)}</strong>${payload.n && r.n ? `<div style="font-size:10px;color:#64748B;">${escapeHtml(r.n)}</div>` : ''}</td>
@@ -2900,7 +2900,7 @@ export function renderCategoryFromPayload(
     {
       label: isEn ? 'Total Spent' : 'মোট খরচ',
       value: formatTaka(payload.total, { lang }),
-      color: '#1E3A5F',
+      color: '#0F766E',
       highlight: true,
     },
     {
@@ -3362,7 +3362,7 @@ export function renderRealCostFromPayload(
     {
       label: isEn ? 'Own Money on Bazar' : 'বাজারে নিজের টাকা',
       value: formatTaka(roundMoney(s.ownBazar + s.woBazar), { lang }),
-      color: '#1E3A5F',
+      color: '#0F766E',
       sub: s.woBazar > 0 ? `${isEn ? 'Written off: ' : 'ছেড়ে দেওয়া: '}${formatTaka(s.woBazar, { lang })}` : undefined,
     },
     {

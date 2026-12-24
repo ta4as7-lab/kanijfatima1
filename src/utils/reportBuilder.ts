@@ -69,6 +69,7 @@ import {
   renderEstimatedVsActualBarChartSvg,
   renderFooterHtml,
   renderHeaderHtml,
+  renderKpiStripHtml,
   renderSummaryCardsHtml,
   resolveCatMapColor,
   resolveCatMapLabel,
@@ -1225,25 +1226,22 @@ function renderDailyFromPayload(
   });
 
   const activeDays = byDay.size;
-  const isSingleDay = payload.mode === 'single' && payload.from === payload.to && activeDays === 1;
   const avgPerDay = activeDays > 0 ? grandTotal / activeDays : 0;
   const topCat = catBreakdown[0];
-  const largestExpense = isSingleDay
-    ? payload.rows.reduce<CompactExpenseRow | null>(
-        (best, row) => (!best || row.amt > best.amt ? row : best),
-        null
-      )
-    : null;
+  const largestExpense = payload.rows.reduce<CompactExpenseRow | null>(
+    (best, row) => (!best || row.amt > best.amt ? row : best),
+    null
+  );
   const largestCaption = largestExpense
     ? (largestExpense.n && largestExpense.n.trim()) ||
       resolveCatMapLabel(largestExpense.c, lang, payload.cats)
     : undefined;
 
-  const summaryHtml = renderSummaryCardsHtml([
+  const summaryHtml = renderKpiStripHtml([
     {
       label: isEn ? 'Total Expense' : 'মোট খরচ',
       value: formatTaka(grandTotal, { lang }),
-      color: '#1E3A5F',
+      color: '#0F766E',
       highlight: true,
     },
     {
@@ -1254,20 +1252,20 @@ function renderDailyFromPayload(
           ? formatCountUnit(activeDays, 'day', 'days', 'দিন', lang, '')
           : undefined,
     },
-    isSingleDay
-      ? {
-          label: isEn ? 'Largest Expense' : 'সর্বোচ্চ খরচ',
-          value: largestExpense ? formatTaka(largestExpense.amt, { lang }) : '—',
-          sub: largestCaption,
-        }
-      : {
-          label: isEn ? 'Daily Average' : 'দৈনিক গড়',
-          value: formatTaka(avgPerDay, { lang }),
-        },
+    {
+      label: isEn ? 'Daily Average' : 'দৈনিক গড়',
+      value: formatTaka(avgPerDay, { lang }),
+    },
+    {
+      label: isEn ? 'Largest Expense' : 'সর্বোচ্চ খরচ',
+      value: largestExpense ? formatTaka(largestExpense.amt, { lang }) : '—',
+      sub: largestCaption,
+    },
     {
       label: isEn ? 'Top Category' : 'সর্বোচ্চ খাত',
       value: topCat ? topCat.label : '—',
       sub: topCat ? formatTaka(topCat.amount, { lang }) : undefined,
+      isText: true,
     },
   ]);
 
@@ -1292,7 +1290,7 @@ function renderDailyFromPayload(
           return `
             <tr>
               <td style="white-space:nowrap;">${escapeHtml(hhmm)}</td>
-              <td>${escapeHtml(resolveCatMapLabel(e.c, lang, payload.cats))}${
+              <td class="report-cat-cell">${escapeHtml(resolveCatMapLabel(e.c, lang, payload.cats))}${
                 (() => {
                   const subLabel = resolveSubCatMapLabel(e.c, e.sc, lang, payload.subCats);
                   return subLabel
@@ -1318,15 +1316,15 @@ function renderDailyFromPayload(
         <table class="report-compact">
           <thead>
             <tr>
-              <th style="width:${payload.n ? '10%' : '12%'};">${escapeHtml(isEn ? 'Time' : 'সময়')}</th>
-              <th style="width:${payload.n ? '31%' : '42%'};">${escapeHtml(
+              <th style="width:${payload.n ? '9%' : '11%'};">${escapeHtml(isEn ? 'Time' : 'সময়')}</th>
+              <th style="width:${payload.n ? '36%' : '53%'};">${escapeHtml(
                 isEn ? 'Category' : 'ক্যাটাগরি'
               )}</th>
-              ${payload.n ? `<th style="width:27%;">${escapeHtml(isEn ? 'Note' : 'নোট')}</th>` : ''}
-              <th style="width:${payload.n ? '14%' : '20%'};">${escapeHtml(
+              ${payload.n ? `<th style="width:29%;">${escapeHtml(isEn ? 'Note' : 'নোট')}</th>` : ''}
+              <th style="width:${payload.n ? '12%' : '16%'};">${escapeHtml(
                 isEn ? 'Account' : 'অ্যাকাউন্ট'
               )}</th>
-              <th class="num" style="width:${payload.n ? '18%' : '26%'};">${escapeHtml(
+              <th class="num" style="width:${payload.n ? '14%' : '20%'};">${escapeHtml(
                 isEn ? 'Amount' : 'পরিমাণ'
               )}</th>
             </tr>
@@ -1339,16 +1337,8 @@ function renderDailyFromPayload(
     })
     .join('');
 
-  const singleDayEntries = activeDays === 1 ? Array.from(byDay.values())[0] : undefined;
-  const singleDaySum = singleDayEntries
-    ? singleDayEntries.reduce((s, e) => s + e.amt, 0)
-    : null;
-  const hideDuplicateGrandBanner =
-    isSingleDay && singleDaySum !== null && Math.abs(grandTotal - singleDaySum) < 0.01;
   const grandCountText = formatCountUnit(payload.rows.length, 'entry', 'entries', 'এন্ট্রি', lang);
-  const grandBannerHtml = hideDuplicateGrandBanner
-    ? ''
-    : `
+  const grandBannerHtml = `
     <div class="report-grand-banner totals">
       <span>${escapeHtml(
         isEn ? `Grand Total (${grandCountText})` : `সর্বমোট খরচ (${grandCountText})`
@@ -1772,7 +1762,7 @@ function renderMonthlyFromPayload(
           <tr class="totals">
             <td>${escapeHtml(isEn ? 'Total' : 'সর্বমোট')}</td>
             <td class="num">${escapeHtml(formatDigits(monthExpenses.length, lang))}</td>
-            <td class="num" style="color:#1E3A5F;">${escapeHtml(formatTaka(filteredSpent, { lang }))}</td>
+            <td class="num" style="color:#0F766E;">${escapeHtml(formatTaka(filteredSpent, { lang }))}</td>
           </tr>
         </tbody>
       </table>
@@ -1886,7 +1876,7 @@ function renderMonthlyFromPayload(
             <td colspan="${colspan}">${escapeHtml(
               isEn ? `Grand Total (${expCountText})` : `সর্বমোট খরচ (${expCountText})`
             )}</td>
-            <td class="num" style="color:#1E3A5F;">${escapeHtml(formatTaka(filteredSpent, { lang }))}</td>
+            <td class="num" style="color:#0F766E;">${escapeHtml(formatTaka(filteredSpent, { lang }))}</td>
           </tr>
         </tbody>
       </table>
@@ -2094,7 +2084,7 @@ function renderCompactTripCardAndTableHtml(
       groupedRowsHtml += `
         <tr class="shop-group-row">
           <td colspan="4">${escapeHtml(shopName)} (${escapeHtml(shopCountTxt)})</td>
-          <td class="num" style="color:#1E3A5F;">${escapeHtml(formatTaka(shopSubtotal, { lang }))}</td>
+          <td class="num" style="color:#0F766E;">${escapeHtml(formatTaka(shopSubtotal, { lang }))}</td>
         </tr>
       `;
     }
@@ -2134,13 +2124,13 @@ function renderCompactTripCardAndTableHtml(
         <span style="font-size:13.5px;font-weight:700;color:#0F172A;">${escapeHtml(
           `${formatBengaliDate(trip.d, false, lang)} · ${sourceLabel}`
         )}</span>
-        <span class="num" style="font-size:13.5px;font-weight:700;color:#1E3A5F;">${escapeHtml(
+        <span class="num" style="font-size:13.5px;font-weight:700;color:#0F766E;">${escapeHtml(
           `${isEn ? 'Spent: ' : 'মোট খরচ: '}${formatTaka(trip.tot, { lang })}`
         )}</span>
       </div>
       ${
         singleShopNameInTrip
-          ? `<div class="report-trip-summary-line" style="font-size:11.5px;font-weight:600;color:#1E3A5F;margin-bottom:2px;">${escapeHtml(
+          ? `<div class="report-trip-summary-line" style="font-size:11.5px;font-weight:600;color:#0F766E;margin-bottom:2px;">${escapeHtml(
               `${isEn ? 'Shop' : 'দোকান'}: ${singleShopNameInTrip}`
             )}</div>`
           : ''
@@ -2178,7 +2168,7 @@ function renderCompactTripCardAndTableHtml(
           <td colspan="4">${escapeHtml(
             isEn ? `Trip Total (${tripItemCountTxt})` : `এই বাজারের মোট (${tripItemCountTxt})`
           )}</td>
-          <td class="num" style="color:#1E3A5F;">${escapeHtml(formatTaka(tripFilteredTotal, { lang }))}</td>
+          <td class="num" style="color:#0F766E;">${escapeHtml(formatTaka(tripFilteredTotal, { lang }))}</td>
         </tr>
       </tbody>
     </table>
@@ -2296,7 +2286,7 @@ function renderBazarFromPayload(
     {
       label: isEn ? 'Total Bazar Spent' : 'মোট বাজার খরচ',
       value: formatTaka(totalSpent, { lang }),
-      color: '#1E3A5F',
+      color: '#0F766E',
       highlight: true,
       sub: `${tripsCountStr} · ${itemsCountStr}`,
     },
@@ -2405,7 +2395,7 @@ function renderBazarFromPayload(
           <tr class="totals">
             <td>${escapeHtml(isEn ? 'All Shops Total' : 'সব দোকানের মোট')}</td>
             <td class="num">${escapeHtml(formatDigits(totalItemsCount, lang))}</td>
-            <td class="num" style="color:#1E3A5F;">${escapeHtml(formatTaka(totalSpent, { lang }))}</td>
+            <td class="num" style="color:#0F766E;">${escapeHtml(formatTaka(totalSpent, { lang }))}</td>
           </tr>
         </tbody>
       </table>
@@ -2538,7 +2528,7 @@ function renderEstimatedFromPayload(
       label: isEn ? 'Month Budget' : 'মাসিক বাজেট',
       value: budget > 0 ? formatTaka(budget, { lang }) : isEn ? 'Not set' : 'নির্ধারিত নয়',
       highlight: true,
-      color: '#1E3A5F',
+      color: '#0F766E',
       sub:
         budget > 0
           ? remainingBudget >= 0
@@ -2556,7 +2546,7 @@ function renderEstimatedFromPayload(
       value: isPlanOnly && actualSoFar === 0
         ? `${formatTaka(0, { lang })}`
         : formatTaka(actualSoFar, { lang }),
-      color: actualSoFar > 0 ? '#1E3A5F' : '#475569',
+      color: actualSoFar > 0 ? '#0F766E' : '#475569',
       sub: isPlanOnly
         ? isEn
           ? 'Plan — no actuals yet'
@@ -2861,7 +2851,7 @@ function renderEstimatedFromPayload(
           <td>${escapeHtml(isEn ? 'Total' : 'সর্বমোট')}</td>
           <td class="num">${totalCatLimit > 0 ? escapeHtml(formatTaka(totalCatLimit, { lang })) : '—'}</td>
           <td class="num">${escapeHtml(formatTaka(rowEst, { lang }))}</td>
-          <td class="num" style="color:#1E3A5F;">${escapeHtml(formatTaka(rowAct, { lang }))}</td>
+          <td class="num" style="color:#0F766E;">${escapeHtml(formatTaka(rowAct, { lang }))}</td>
           <td class="num" style="color:${rowDoneEst - rowAct >= 0 ? '#059669' : '#DC2626'};">${
             rowDoneCount > 0
               ? escapeHtml(
@@ -2892,7 +2882,7 @@ function renderEstimatedFromPayload(
           ${escapeHtml(gLabel)} (${escapeHtml(gDoneTxt)})
         </td>
         <td class="num">${escapeHtml(formatTaka(Math.round(g.est * 100) / 100, { lang }))}</td>
-        <td class="num" style="color:#1E3A5F;">${g.doneCount > 0 ? escapeHtml(formatTaka(Math.round(g.act * 100) / 100, { lang })) : '—'}</td>
+        <td class="num" style="color:#0F766E;">${g.doneCount > 0 ? escapeHtml(formatTaka(Math.round(g.act * 100) / 100, { lang })) : '—'}</td>
         <td class="num">${
           g.doneCount > 0
             ? g.doneEst - g.act >= 0
@@ -2977,7 +2967,7 @@ function renderEstimatedFromPayload(
         <tr class="totals">
           <td colspan="2">${escapeHtml(isEn ? `Items Total (${itemCountStr})` : `সর্বমোট (${itemCountStr})`)}</td>
           <td class="num">${escapeHtml(formatTaka(rowEst, { lang }))}</td>
-          <td class="num" style="color:#1E3A5F;">${escapeHtml(formatTaka(rowAct, { lang }))}</td>
+          <td class="num" style="color:#0F766E;">${escapeHtml(formatTaka(rowAct, { lang }))}</td>
           <td class="num" style="color:${rowDoneEst - rowAct >= 0 ? '#059669' : '#DC2626'};">${
             rowDoneCount > 0
               ? escapeHtml(
@@ -3296,7 +3286,7 @@ function renderCompactErrandCardAndTableHtml(
         <span style="font-size:13.5px;font-weight:700;color:#0F172A;">
           ${escapeHtml(errand.t)} · ${escapeHtml(formatBengaliDate(errand.d, false, lang))} ${statusBadge}
         </span>
-        <span class="num" style="font-size:13.5px;font-weight:700;color:#1E3A5F;">${escapeHtml(
+        <span class="num" style="font-size:13.5px;font-weight:700;color:#0F766E;">${escapeHtml(
           `${isEn ? 'Spent: ' : 'মোট খরচ: '}${formatTaka(totalSpent, { lang })}`
         )}</span>
       </div>
@@ -3330,7 +3320,7 @@ function renderCompactErrandCardAndTableHtml(
                 <td colspan="4">${escapeHtml(
                   isEn ? `Errand Total (${lineCountTxt})` : `কাজের মোট (${lineCountTxt})`
                 )}</td>
-                <td class="num" style="color:#1E3A5F;">${escapeHtml(formatTaka(linesFilteredTotal, { lang }))}</td>
+                <td class="num" style="color:#0F766E;">${escapeHtml(formatTaka(linesFilteredTotal, { lang }))}</td>
               </tr>
             </tbody>
           </table>`
@@ -3494,7 +3484,7 @@ function renderFamilyFromPayload(
     {
       label: isEn ? 'Home Budget / Own' : 'বাড়ির বাজেট / নিজের',
       value: `${formatTaka(homeBudgetSpent, { lang })} / ${formatTaka(ownPocketSpent, { lang })}`,
-      color: '#1E3A5F',
+      color: '#0F766E',
     },
     {
       label: isEn ? 'Pending Extra Due' : 'বাকি পাওনা (নিজের)',
@@ -3572,7 +3562,7 @@ function renderFamilyFromPayload(
           <tr class="totals">
             <td>${escapeHtml(isEn ? 'All Shops Total' : 'সব দোকানের মোট')}</td>
             <td class="num">${escapeHtml(formatDigits(totalBazarItemsCount, lang))}</td>
-            <td class="num" style="color:#1E3A5F;">${escapeHtml(formatTaka(bazarTotal, { lang }))}</td>
+            <td class="num" style="color:#0F766E;">${escapeHtml(formatTaka(bazarTotal, { lang }))}</td>
           </tr>
         </tbody>
       </table>
