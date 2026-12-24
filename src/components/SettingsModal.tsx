@@ -2688,61 +2688,6 @@ export const SettingsView: React.FC<SettingsContentProps> = ({
             <ChevronRight className="w-4 h-4 text-[#7A8190] shrink-0" />
           </button>
 
-          {/* Report Link Configuration (রিপোর্ট লিংক) */}
-          <form
-            onSubmit={handleSaveReportUrl}
-            className="p-3.5 rounded-[18px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] space-y-3"
-          >
-            <div className="flex items-center gap-2">
-              <Globe className="w-5 h-5 text-[#E2136E] dark:text-[#FF4D94] shrink-0" />
-              <div>
-                <p className="text-sm font-semibold text-[#1F2430] dark:text-[#F1EEF5]">
-                  {isEn ? 'Report Image Link (রিপোর্ট লিংক)' : 'রিপোর্ট লিংক'}
-                </p>
-                <p className="text-xs text-[#7A8190] dark:text-slate-400">
-                  {isEn
-                    ? 'The fixed web address where Chrome opens and renders report.html'
-                    : 'Chrome-এ ছবি রিপোর্ট তৈরির মূল ঠিকানা (report.html)'}
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <input
-                type="url"
-                value={reportUrlInput}
-                onChange={(e) => setReportUrlInput(e.target.value)}
-                placeholder={REPORT_PAGE_URL}
-                className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#1C1923] border border-[#ECECF1] dark:border-[#2A2536] text-xs font-mono text-[#1F2430] dark:text-[#F1EEF5] break-all focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
-              />
-            </div>
-
-            <div className="flex flex-wrap gap-2 pt-1">
-              <button
-                type="submit"
-                className="flex-1 min-h-[38px] px-3 rounded-xl bg-gradient-to-r from-[#E2136E] to-[#FF4D94] text-xs font-bold text-white whitespace-nowrap"
-              >
-                {isEn ? 'Save' : 'সংরক্ষণ'}
-              </button>
-              <button
-                type="button"
-                onClick={handleResetDefaultReportUrl}
-                className="min-h-[38px] px-3 rounded-xl border border-[#ECECF1] dark:border-[#2A2536] bg-white dark:bg-[#1C1923] text-xs font-semibold text-[#1F2430] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 flex items-center justify-center gap-1.5 whitespace-nowrap"
-              >
-                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                <span>{isEn ? 'Reset to Default' : 'ডিফল্টে ফিরুন'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleTestReportUrl()}
-                className="min-h-[38px] px-3 rounded-xl border border-[#E2136E]/25 bg-[#FDE7F1] dark:bg-[#E2136E]/15 text-xs font-semibold text-[#E2136E] dark:text-[#FF4D94] hover:brightness-95 flex items-center justify-center gap-1.5 whitespace-nowrap"
-              >
-                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                <span>{isEn ? 'Open Test Link' : 'টেস্ট লিংক খুলুন'}</span>
-              </button>
-            </div>
-          </form>
-
           {/* Data Repair ("ডেটা ঠিক করুন") */}
           <div className="p-3.5 rounded-[18px] bg-[#F6F6F8] dark:bg-[#121018] border border-[#ECECF1] dark:border-[#2A2536] space-y-2.5">
             <div className="flex items-center gap-2">

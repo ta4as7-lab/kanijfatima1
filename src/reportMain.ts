@@ -18,6 +18,10 @@ import {
 } from './utils/reportImageExporter';
 import { A4_PAGE_HEIGHT, A4_PAGE_WIDTH, paginateReportHtml } from './utils/reportPaginator';
 import { ON_DEVICE_PDF_MESSAGE_TYPE } from './utils/onDevicePdf';
+import {
+  ON_DEVICE_IMAGES_MESSAGE_TYPE,
+  OnDeviceImagePayloadItem,
+} from './utils/onDeviceImages';
 import { buildPdfFromJpegPages } from './utils/simplePdf';
 import { decompressBase64UrlToPayload, extractHashDataToken } from './utils/reportPayload';
 
@@ -40,6 +44,48 @@ function postEmbeddedPdfMessage(
   try {
     window.parent.postMessage(
       { type: ON_DEVICE_PDF_MESSAGE_TYPE, ...message },
+      window.location.origin,
+      transfer
+    );
+  } catch {
+    // ignore: parent may be gone
+  }
+}
+
+/** True when this page is loaded inside the app's hidden iframe to build report images on the device. */
+function isEmbeddedImageMode(): boolean {
+  try {
+    return (
+      new URLSearchParams(window.location.search).get('embed') === 'image' &&
+      window.parent !== window
+    );
+  } catch {
+    return false;
+  }
+}
+
+function parseEmbeddedImageOptions(): { quality: ImageQualityKey; format: ImageFormatKey } {
+  const params = new URLSearchParams(window.location.search);
+  const q = params.get('q');
+  const fmt = params.get('fmt');
+  const quality: ImageQualityKey =
+    q === 'standard' || q === 'high' || q === 'ultra' ? q : 'high';
+  const format: ImageFormatKey = fmt === 'png' || fmt === 'jpeg' ? fmt : 'png';
+  return { quality, format };
+}
+
+function postEmbeddedImagesMessage(
+  message: {
+    ok: boolean;
+    pageCount?: number;
+    files?: OnDeviceImagePayloadItem[];
+    error?: string;
+  },
+  transfer: Transferable[] = []
+): void {
+  try {
+    window.parent.postMessage(
+      { type: ON_DEVICE_IMAGES_MESSAGE_TYPE, ...message },
       window.location.origin,
       transfer
     );
@@ -109,6 +155,9 @@ function renderEmptyError(root: HTMLElement): void {
 
   if (isEmbeddedPdfMode()) {
     postEmbeddedPdfMessage({ ok: false, error: 'Report data could not be loaded' });
+  }
+  if (isEmbeddedImageMode()) {
+    postEmbeddedImagesMessage({ ok: false, error: 'Report data could not be loaded' });
   }
   document.documentElement.lang = 'bn';
   document.title = 'Amar Hisab — Report Not Found';
@@ -741,6 +790,46 @@ async function renderReportFromHash(): Promise<void> {
       });
     } finally {
       revokeRenderedImageUrls(renderedForPdf);
+    }
+    return;
+  }
+
+  // Embedded on-device IMAGE mode: render pages to images and hand buffers to the app
+  if (isEmbeddedImageMode()) {
+    const { quality, format } = parseEmbeddedImageOptions();
+    let renderedForImage: RenderedReportImage[] = [];
+    try {
+      renderedForImage = await renderReportImages({
+        pages: paginated.pages,
+        filenameBase: report.filenameBase,
+        lang: report.lang,
+        quality,
+        format,
+      });
+      const files: OnDeviceImagePayloadItem[] = [];
+      const transfer: Transferable[] = [];
+      for (const img of renderedForImage) {
+        const buffer = await img.blob.arrayBuffer();
+        files.push({
+          name: img.fileName,
+          mime: img.mimeType,
+          width: img.width,
+          height: img.height,
+          buffer,
+        });
+        transfer.push(buffer);
+      }
+      postEmbeddedImagesMessage(
+        { ok: true, pageCount: paginated.pageCount, files },
+        transfer
+      );
+    } catch (err) {
+      postEmbeddedImagesMessage({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Image rendering failed',
+      });
+    } finally {
+      revokeRenderedImageUrls(renderedForImage);
     }
     return;
   }
